@@ -374,6 +374,210 @@ class StatelessBackendTestCase(unittest.TestCase):
         )
         self.assertEqual(resp_ssrf.status_code, 400)
 
+    def test_retry_503_then_success_and_multiple_503(self) -> None:
+        from app.services.chat_service import execute_chat_completion, prepare_chat_request
+
+        class _SequenceAdapter:
+            protocol_name = "openai-compatible"
+            supports_streaming = True
+
+            def __init__(self, outcomes):
+                self._outcomes = list(outcomes)
+                self.calls = 0
+
+            def send_chat(self, **_kwargs):
+                self.calls += 1
+                return self._outcomes.pop(0)
+
+        sleeps: list[float] = []
+        overload = ChatCompletionResult(
+            ok=False,
+            content="",
+            protocol="openai-compatible",
+            status_code=503,
+            latency_ms=20,
+            error_message="Provider is temporarily unavailable (HTTP 503). The service is busy and the admission queue is full.",
+            error_category="provider_outage",
+        )
+        ok_res = ChatCompletionResult(
+            ok=True,
+            content="Recovered reply",
+            protocol="openai-compatible",
+            status_code=200,
+            latency_ms=100,
+            usage=TokenUsage(input_tokens=5, output_tokens=5, total_tokens=10),
+        )
+
+        # Single 503 -> success
+        adapter1 = _SequenceAdapter([overload, ok_res])
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=adapter1):
+            prepared = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-retry-1"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Hi",
+            })
+            out = execute_chat_completion(prepared, sleep_fn=sleeps.append)
+        self.assertEqual(out["content"], "Recovered reply")
+        self.assertEqual(out["attempts"], 2)
+        self.assertEqual(adapter1.calls, 2)
+        self.assertEqual(len(sleeps), 1)
+
+        # Multiple 503 -> success with Retry-After respected
+        sleeps2: list[float] = []
+        overload_ra = ChatCompletionResult(
+            ok=False,
+            content="",
+            protocol="openai-compatible",
+            status_code=503,
+            latency_ms=20,
+            error_message="Queue full",
+            error_category="provider_outage",
+            retry_after=3.5,
+        )
+        adapter2 = _SequenceAdapter([overload_ra, overload, ok_res])
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=adapter2):
+            prepared = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-retry-2"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Hi again",
+            })
+            out2 = execute_chat_completion(prepared, sleep_fn=sleeps2.append)
+        self.assertEqual(out2["attempts"], 3)
+        self.assertEqual(sleeps2[0], 3.5)
+
+    def test_retry_exhaustion_and_no_retry_on_401_404(self) -> None:
+        from app.services.chat_service import ChatServiceError, execute_chat_completion, prepare_chat_request
+
+        class _StaticAdapter:
+            protocol_name = "openai-compatible"
+            supports_streaming = True
+
+            def __init__(self, status_code: int):
+                self.status_code = status_code
+                self.calls = 0
+
+            def send_chat(self, **_kwargs):
+                self.calls += 1
+                return ChatCompletionResult(
+                    ok=False,
+                    content="",
+                    protocol="openai-compatible",
+                    status_code=self.status_code,
+                    latency_ms=10,
+                    error_message=f"HTTP {self.status_code} failure",
+                    error_category="provider_error",
+                )
+
+        # 503 exhaustion stops after max_attempts
+        a503 = _StaticAdapter(503)
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=a503):
+            prepared = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-503"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Hello",
+            })
+            with self.assertRaises(ChatServiceError) as ctx:
+                execute_chat_completion(prepared, max_attempts=3, sleep_fn=lambda _s: None)
+        self.assertEqual(a503.calls, 3)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("Retried 3 attempt", ctx.exception.message)
+
+        # 401 and 404 must NEVER be retried
+        for code in (401, 404):
+            a = _StaticAdapter(code)
+            with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=a):
+                prepared = prepare_chat_request({
+                    "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-perm"},
+                    "modelId": "gpt-4.1-mini",
+                    "message": "Hello",
+                })
+                with self.assertRaises(ChatServiceError):
+                    execute_chat_completion(prepared, max_attempts=4, sleep_fn=lambda _s: None)
+            self.assertEqual(a.calls, 1, f"Expected no retries for HTTP {code}")
+
+    def test_streaming_retries_before_first_chunk_and_not_after(self) -> None:
+        from app.services.chat_service import prepare_chat_request, stream_chat_events
+
+        class _StreamSequenceAdapter:
+            protocol_name = "openai-compatible"
+            supports_streaming = True
+
+            def __init__(self, runs):
+                self._runs = list(runs)
+                self.calls = 0
+
+            def stream_chat(self, **_kwargs):
+                run = self._runs[self.calls]
+                self.calls += 1
+                yield from run
+
+        # Retry before first delta -> emits status then succeeds
+        s_adapter = _StreamSequenceAdapter([
+            [StreamChunk(kind="error", status_code=503, error_message="admission queue is full", error_category="provider_outage")],
+            [StreamChunk(kind="delta", text="Stream "), StreamChunk(kind="delta", text="OK"), StreamChunk(kind="done", status_code=200)],
+        ])
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=s_adapter):
+            prepared = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-s1"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Stream retry test",
+            })
+            events = list(stream_chat_events(prepared, sleep_fn=lambda _s: None))
+        self.assertEqual(s_adapter.calls, 2)
+        event_names = [e[0] for e in events]
+        self.assertIn("status", event_names)
+        self.assertIn("done", event_names)
+        retry_events = [e[1] for e in events if e[0] == "status" and e[1].get("phase") == "retrying"]
+        self.assertEqual(len(retry_events), 1)
+        self.assertIn("queue is full", retry_events[0]["message"].lower())
+
+        # Error AFTER first delta -> must NOT retry
+        s_adapter2 = _StreamSequenceAdapter([
+            [
+                StreamChunk(kind="delta", text="Partial"),
+                StreamChunk(kind="error", status_code=503, error_message="Mid-stream drop", error_category="provider_outage"),
+            ],
+            [StreamChunk(kind="delta", text="Should not run"), StreamChunk(kind="done", status_code=200)],
+        ])
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=s_adapter2):
+            prepared2 = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-s2"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Mid-stream test",
+            })
+            events2 = list(stream_chat_events(prepared2, sleep_fn=lambda _s: None))
+        self.assertEqual(s_adapter2.calls, 1)
+        self.assertEqual(events2[-1][0], "error")
+
+    def test_streaming_client_disconnect_stops_retries(self) -> None:
+        from app.services.chat_service import prepare_chat_request, stream_chat_events
+
+        class _Counting503Stream:
+            protocol_name = "openai-compatible"
+            supports_streaming = True
+
+            def __init__(self):
+                self.calls = 0
+
+            def stream_chat(self, **_kwargs):
+                self.calls += 1
+                yield StreamChunk(kind="error", status_code=503, error_message="queue full", error_category="provider_outage")
+
+        adapter = _Counting503Stream()
+        with self.app.app_context(), patch("app.services.chat_service.get_provider_adapter", return_value=adapter):
+            prepared = prepare_chat_request({
+                "provider": {"type": "openai", "apiFormat": "openai-compatible", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-synth-cancel"},
+                "modelId": "gpt-4.1-mini",
+                "message": "Cancel me",
+            })
+            gen = stream_chat_events(prepared, max_attempts=4, sleep_fn=lambda _s: None)
+            first = next(gen)   # meta
+            second = next(gen)  # status: retrying
+            self.assertEqual(first[0], "meta")
+            self.assertEqual(second[0], "status")
+            gen.close()
+        self.assertEqual(adapter.calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

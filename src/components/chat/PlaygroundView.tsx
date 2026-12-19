@@ -41,6 +41,7 @@ interface PlaygroundViewProps {
   isGenerating: boolean;
   streamingDraft: string;
   streamingMeta: ChatStreamMeta | null;
+  retryStatus?: string | null;
   pendingUserPrompt: string | null;
   conversationsLoading?: boolean;
   backendError?: string | null;
@@ -103,6 +104,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   isGenerating,
   streamingDraft,
   streamingMeta,
+  retryStatus = null,
   pendingUserPrompt,
   conversationsLoading = false,
   backendError = null,
@@ -552,7 +554,9 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                   <div className="mb-1.5 text-[11px] text-slate-500 dark:text-[#8E89A0]">
                     {streamingMeta?.modelName || activeModel?.name || 'AI Provider'}
                     {streamingMeta?.providerName ? ` · ${streamingMeta.providerName}` : ''} ·{' '}
-                    {streamingDraft ? 'Streaming response...' : 'Generating response...'}
+                    {streamingDraft
+                      ? 'Streaming response...'
+                      : retryStatus || 'Generating response...'}
                   </div>
                   {streamingDraft ? (
                     <div className="biz-surface w-full max-w-[92%] rounded-2xl px-5 py-4 text-slate-900 dark:text-[#E5E2F0] sm:max-w-[85%]">

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -22,6 +23,56 @@ from .provider_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Bounded retry configuration tailored to stay inside Vercel function limits.
+RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+MAX_RETRY_ATTEMPTS = 4
+MAX_RETRY_BUDGET_SECONDS = 45.0
+BASE_RETRY_DELAY_SECONDS = 2.0
+MAX_SINGLE_RETRY_DELAY_SECONDS = 12.0
+
+
+def _is_retryable_status(status_code: int | None) -> bool:
+    return isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES
+
+
+def _compute_retry_delay(
+    attempt: int,
+    retry_after: float | None,
+    remaining_budget: float,
+) -> float | None:
+    """Compute a bounded retry delay honoring Retry-After or exponential backoff with jitter."""
+    if remaining_budget <= 0.25:
+        return None
+    if retry_after is not None and retry_after >= 0:
+        # Respect Retry-After when it fits within the remaining budget.
+        delay = min(retry_after, MAX_SINGLE_RETRY_DELAY_SECONDS, remaining_budget)
+    else:
+        exp_delay = min(
+            MAX_SINGLE_RETRY_DELAY_SECONDS,
+            BASE_RETRY_DELAY_SECONDS * (2 ** max(0, attempt - 1)),
+        )
+        jitter = random.uniform(0.0, 1.0)
+        delay = min(exp_delay + jitter, MAX_SINGLE_RETRY_DELAY_SECONDS, remaining_budget)
+    return round(delay, 2) if delay > 0 else None
+
+
+def _format_retry_status_message(
+    status_code: int | None,
+    error_message: str,
+    next_attempt: int,
+    max_attempts: int,
+    delay_seconds: float,
+) -> str:
+    lower = (error_message or "").lower()
+    wait_label = f"{max(1, round(delay_seconds))}s"
+    if status_code == 503 and ("queue" in lower or "busy" in lower or "admission" in lower):
+        return f"Gateway queue is full. Waiting {wait_label} before retry (attempt {next_attempt} of {max_attempts})..."
+    if status_code == 503:
+        return f"Provider is busy (HTTP 503). Retrying in {wait_label} (attempt {next_attempt} of {max_attempts})..."
+    if status_code == 429:
+        return f"Provider rate limit reached (HTTP 429). Waiting {wait_label} before retry (attempt {next_attempt} of {max_attempts})..."
+    return f"Temporary provider error (HTTP {status_code}). Retrying in {wait_label} (attempt {next_attempt} of {max_attempts})..."
 
 
 class ChatServiceError(Exception):
@@ -294,22 +345,41 @@ def execute_chat_completion(
     prepared: PreparedChatRequest,
     *,
     http_client: Any = None,
+    max_attempts: int = MAX_RETRY_ATTEMPTS,
+    max_retry_budget_seconds: float = MAX_RETRY_BUDGET_SECONDS,
+    sleep_fn: Any = time.sleep,
 ) -> dict[str, Any]:
-    """Execute a stateless non-streaming chat completion request."""
+    """Execute a stateless non-streaming chat completion with bounded transient retries."""
+    started = time.perf_counter()
     api_key = prepared.api_key
+    total_attempts = max(1, int(max_attempts))
     try:
-        result: ChatCompletionResult = prepared.adapter.send_chat(
-            base_url=prepared.base_url,
-            api_key=api_key,
-            model_id=prepared.model_id,
-            messages=prepared.messages,
-            temperature=prepared.temperature,
-            max_tokens=prepared.max_tokens,
-            organization_id=prepared.organization_id,
-            custom_headers=prepared.custom_headers,
-            http_client=http_client,
-        )
-        if not result.ok:
+        for attempt in range(1, total_attempts + 1):
+            result: ChatCompletionResult = prepared.adapter.send_chat(
+                base_url=prepared.base_url,
+                api_key=api_key,
+                model_id=prepared.model_id,
+                messages=prepared.messages,
+                temperature=prepared.temperature,
+                max_tokens=prepared.max_tokens,
+                organization_id=prepared.organization_id,
+                custom_headers=prepared.custom_headers,
+                http_client=http_client,
+            )
+            if result.ok:
+                return {
+                    "content": result.content,
+                    "role": "assistant",
+                    "providerName": prepared.provider_name,
+                    "providerType": prepared.provider_type,
+                    "modelId": prepared.model_id,
+                    "usage": result.usage.to_dict() if result.usage else None,
+                    "latencyMs": result.latency_ms,
+                    "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
+                    "requestId": prepared.request_id,
+                    "attempts": attempt,
+                }
+
             safe_msg = redact_secrets(
                 result.error_message or "Provider request failed.",
                 [api_key],
@@ -319,19 +389,41 @@ def execute_chat_completion(
                 if isinstance(result.status_code, int) and 400 <= result.status_code <= 599
                 else 502
             )
+            elapsed = time.perf_counter() - started
+            remaining = max_retry_budget_seconds - elapsed
+
+            if attempt < total_attempts and _is_retryable_status(status):
+                delay = _compute_retry_delay(attempt, result.retry_after, remaining)
+                if delay is not None:
+                    logger.warning(
+                        "Transient provider error; retrying (provider=%s, model=%s, status=%s, attempt=%d/%d, delay_s=%.2f, elapsed_ms=%d, category=%s).",
+                        prepared.provider_name,
+                        prepared.model_id,
+                        status,
+                        attempt,
+                        total_attempts,
+                        delay,
+                        int(elapsed * 1000),
+                        result.error_category or "provider_error",
+                    )
+                    sleep_fn(delay)
+                    continue
+
+            logger.warning(
+                "Chat completion failed (provider=%s, model=%s, status=%s, attempt=%d/%d, elapsed_ms=%d, category=%s).",
+                prepared.provider_name,
+                prepared.model_id,
+                status,
+                attempt,
+                total_attempts,
+                int(elapsed * 1000),
+                result.error_category or "provider_error",
+            )
+            if _is_retryable_status(status) and attempt > 1:
+                safe_msg = f"{safe_msg} (Retried {attempt} attempt(s) over {int(elapsed)}s.)"
             raise ChatServiceError(safe_msg, status, result.error_category or "provider_error")
 
-        return {
-            "content": result.content,
-            "role": "assistant",
-            "providerName": prepared.provider_name,
-            "providerType": prepared.provider_type,
-            "modelId": prepared.model_id,
-            "usage": result.usage.to_dict() if result.usage else None,
-            "latencyMs": result.latency_ms,
-            "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
-            "requestId": prepared.request_id,
-        }
+        raise ChatServiceError("Provider request failed after exhausting retries.", 503, "provider_outage")
     finally:
         # Clear request-scoped credential reference as soon as practical.
         prepared.api_key = ""
@@ -342,10 +434,18 @@ def stream_chat_events(
     prepared: PreparedChatRequest,
     *,
     http_client: Any = None,
+    max_attempts: int = MAX_RETRY_ATTEMPTS,
+    max_retry_budget_seconds: float = MAX_RETRY_BUDGET_SECONDS,
+    sleep_fn: Any = time.sleep,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Yield Server-Sent Event tuples ('meta' | 'delta' | 'done' | 'error', payload)."""
+    """Yield SSE tuples ('meta' | 'status' | 'delta' | 'done' | 'error', payload).
+
+    Retries transient overload responses (503/429/502/504) strictly before any
+    assistant content delta has been yielded. Never restarts after first delta.
+    """
     started = time.perf_counter()
     api_key = prepared.api_key
+    total_attempts = max(1, int(max_attempts))
     try:
         yield (
             "meta",
@@ -358,57 +458,136 @@ def stream_chat_events(
                 "requestId": prepared.request_id,
             },
         )
-        accumulated: list[str] = []
-        for chunk in prepared.adapter.stream_chat(
-            base_url=prepared.base_url,
-            api_key=api_key,
-            model_id=prepared.model_id,
-            messages=prepared.messages,
-            temperature=prepared.temperature,
-            max_tokens=prepared.max_tokens,
-            organization_id=prepared.organization_id,
-            custom_headers=prepared.custom_headers,
-            http_client=http_client,
-        ):
-            if chunk.kind == "delta" and chunk.text:
-                accumulated.append(chunk.text)
-                yield ("delta", {"text": chunk.text})
-            elif chunk.kind == "error":
-                safe_msg = redact_secrets(
-                    chunk.error_message or "Provider stream was interrupted.",
-                    [api_key],
-                )
-                status = (
-                    chunk.status_code
-                    if isinstance(chunk.status_code, int) and 400 <= chunk.status_code <= 599
-                    else 502
-                )
-                yield (
-                    "error",
-                    {
-                        "error": safe_msg,
-                        "errorCategory": chunk.error_category or "provider_error",
-                        "statusCode": status,
-                    },
-                )
-                return
-            elif chunk.kind == "done":
-                elapsed_ms = int((time.perf_counter() - started) * 1000)
-                yield (
-                    "done",
-                    {
-                        "content": "".join(accumulated),
-                        "role": "assistant",
-                        "providerName": prepared.provider_name,
-                        "providerType": prepared.provider_type,
-                        "modelId": prepared.model_id,
-                        "usage": chunk.usage.to_dict() if chunk.usage else None,
-                        "latencyMs": elapsed_ms,
-                        "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
-                        "requestId": prepared.request_id,
-                    },
-                )
-                return
+        for attempt in range(1, total_attempts + 1):
+            accumulated: list[str] = []
+            emitted_content = False
+            should_retry = False
+            retry_delay = 0.0
+
+            for chunk in prepared.adapter.stream_chat(
+                base_url=prepared.base_url,
+                api_key=api_key,
+                model_id=prepared.model_id,
+                messages=prepared.messages,
+                temperature=prepared.temperature,
+                max_tokens=prepared.max_tokens,
+                organization_id=prepared.organization_id,
+                custom_headers=prepared.custom_headers,
+                http_client=http_client,
+            ):
+                if chunk.kind == "delta" and chunk.text:
+                    if not emitted_content:
+                        emitted_content = True
+                        yield (
+                            "status",
+                            {
+                                "phase": "responding",
+                                "message": "Provider is responding...",
+                                "attempt": attempt,
+                                "maxAttempts": total_attempts,
+                            },
+                        )
+                    accumulated.append(chunk.text)
+                    yield ("delta", {"text": chunk.text})
+                elif chunk.kind == "error":
+                    safe_msg = redact_secrets(
+                        chunk.error_message or "Provider stream was interrupted.",
+                        [api_key],
+                    )
+                    status = (
+                        chunk.status_code
+                        if isinstance(chunk.status_code, int) and 400 <= chunk.status_code <= 599
+                        else 502
+                    )
+                    elapsed = time.perf_counter() - started
+                    remaining = max_retry_budget_seconds - elapsed
+
+                    if (
+                        not emitted_content
+                        and attempt < total_attempts
+                        and _is_retryable_status(status)
+                    ):
+                        delay = _compute_retry_delay(attempt, chunk.retry_after, remaining)
+                        if delay is not None:
+                            next_attempt = attempt + 1
+                            status_msg = _format_retry_status_message(
+                                status,
+                                safe_msg,
+                                next_attempt,
+                                total_attempts,
+                                delay,
+                            )
+                            logger.warning(
+                                "Transient stream overload before first token; retrying (provider=%s, model=%s, status=%s, attempt=%d/%d, delay_s=%.2f, elapsed_ms=%d, category=%s).",
+                                prepared.provider_name,
+                                prepared.model_id,
+                                status,
+                                attempt,
+                                total_attempts,
+                                delay,
+                                int(elapsed * 1000),
+                                chunk.error_category or "provider_error",
+                            )
+                            yield (
+                                "status",
+                                {
+                                    "phase": "retrying",
+                                    "message": status_msg,
+                                    "attempt": next_attempt,
+                                    "maxAttempts": total_attempts,
+                                    "statusCode": status,
+                                    "retryDelaySeconds": delay,
+                                },
+                            )
+                            should_retry = True
+                            retry_delay = delay
+                            break
+
+                    logger.warning(
+                        "Stream failed (provider=%s, model=%s, status=%s, attempt=%d/%d, emitted=%s, elapsed_ms=%d, category=%s).",
+                        prepared.provider_name,
+                        prepared.model_id,
+                        status,
+                        attempt,
+                        total_attempts,
+                        emitted_content,
+                        int(elapsed * 1000),
+                        chunk.error_category or "provider_error",
+                    )
+                    if not emitted_content and _is_retryable_status(status) and attempt > 1:
+                        safe_msg = f"{safe_msg} (Retried {attempt} attempt(s) over {int(elapsed)}s.)"
+                    yield (
+                        "error",
+                        {
+                            "error": safe_msg,
+                            "errorCategory": chunk.error_category or "provider_error",
+                            "statusCode": status,
+                        },
+                    )
+                    return
+                elif chunk.kind == "done":
+                    elapsed_ms = int((time.perf_counter() - started) * 1000)
+                    yield (
+                        "done",
+                        {
+                            "content": "".join(accumulated),
+                            "role": "assistant",
+                            "providerName": prepared.provider_name,
+                            "providerType": prepared.provider_type,
+                            "modelId": prepared.model_id,
+                            "usage": chunk.usage.to_dict() if chunk.usage else None,
+                            "latencyMs": elapsed_ms,
+                            "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
+                            "requestId": prepared.request_id,
+                            "attempts": attempt,
+                        },
+                    )
+                    return
+
+            if should_retry and retry_delay > 0:
+                sleep_fn(retry_delay)
+                continue
+            return
     except GeneratorExit:
         logger.debug("Client disconnected during SSE stream.")
         return

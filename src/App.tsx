@@ -199,6 +199,7 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingDraft, setStreamingDraft] = useState('');
   const [streamingMeta, setStreamingMeta] = useState<ChatStreamMeta | null>(null);
+  const [retryStatus, setRetryStatus] = useState<string | null>(null);
   const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(null);
   const [failedChat, setFailedChat] = useState<FailedChatAttempt | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -865,6 +866,7 @@ export default function App() {
     setIsGenerating(false);
     setStreamingDraft('');
     setStreamingMeta(null);
+    setRetryStatus(null);
     setPendingUserPrompt(null);
   }, []);
 
@@ -914,6 +916,7 @@ export default function App() {
       setIsGenerating(true);
       setStreamingDraft('');
       setStreamingMeta(null);
+      setRetryStatus(null);
       setFailedChat(null);
       setPendingUserPrompt(opts.isRegenerate ? null : opts.message || null);
 
@@ -1052,7 +1055,11 @@ export default function App() {
             requestPayload,
             {
               onMeta: (meta) => setStreamingMeta(meta),
+              onStatus: (status) => {
+                setRetryStatus(status.phase === 'retrying' ? status.message : status.message || null);
+              },
               onDelta: (text) => {
+                setRetryStatus(null);
                 streamedContent += text;
                 setStreamingDraft(streamedContent);
               },
@@ -1098,6 +1105,7 @@ export default function App() {
         setIsGenerating(false);
         setStreamingDraft('');
         setStreamingMeta(null);
+        setRetryStatus(null);
         setPendingUserPrompt(null);
         abortControllerRef.current = null;
       }
@@ -1260,6 +1268,7 @@ export default function App() {
               isGenerating={isGenerating}
               streamingDraft={streamingDraft}
               streamingMeta={streamingMeta}
+              retryStatus={retryStatus}
               pendingUserPrompt={pendingUserPrompt}
               conversationsLoading={false}
               backendError={apiError}

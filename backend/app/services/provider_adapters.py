@@ -111,6 +111,32 @@ def _int_or_none(value: Any) -> int | None:
     return None
 
 
+def _parse_retry_after(response: Any) -> float | None:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) safely into non-negative seconds."""
+    headers = getattr(response, "headers", None) or {}
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        secs = float(text)
+        return secs if secs >= 0 else None
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - _utcnow()).total_seconds()
+        return max(0.0, delta)
+    except Exception:
+        return None
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     input_tokens: int | None = None
@@ -137,6 +163,7 @@ class ChatCompletionResult:
     usage: TokenUsage | None = None
     error_message: str | None = None
     error_category: str | None = None
+    retry_after: float | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +174,7 @@ class StreamChunk:
     status_code: int | None = None
     error_message: str | None = None
     error_category: str | None = None
+    retry_after: float | None = None
 
 
 def _float_or_none(value: Any) -> float | None:
@@ -1390,6 +1418,7 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                     latency_ms=elapsed_ms,
                     error_message=msg,
                     error_category=cat,
+                    retry_after=_parse_retry_after(response),
                 )
             try:
                 body = response.json()
@@ -1526,6 +1555,7 @@ class OpenAICompatibleAdapter(BaseProviderAdapter):
                     status_code=response.status_code,
                     error_message=msg,
                     error_category=cat,
+                    retry_after=_parse_retry_after(response),
                 )
                 return
 

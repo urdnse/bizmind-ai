@@ -182,8 +182,18 @@ export interface ChatStreamMeta {
   requestId: string | null;
 }
 
+export interface ChatStreamStatus {
+  phase: 'retrying' | 'responding' | string;
+  message: string;
+  attempt?: number;
+  maxAttempts?: number;
+  statusCode?: number;
+  retryDelaySeconds?: number;
+}
+
 export interface ChatStreamHandlers {
   onMeta?: (meta: ChatStreamMeta) => void;
+  onStatus?: (status: ChatStreamStatus) => void;
   onDelta?: (text: string) => void;
   onDone?: (payload: ChatCompletionResponse) => void;
 }
@@ -517,6 +527,8 @@ export async function streamChatMessage(
 
     if (eventName === 'meta') {
       handlers.onMeta?.(parsed as unknown as ChatStreamMeta);
+    } else if (eventName === 'status') {
+      handlers.onStatus?.(parsed as unknown as ChatStreamStatus);
     } else if (eventName === 'delta') {
       const text = typeof parsed.text === 'string' ? parsed.text : '';
       if (text) handlers.onDelta?.(text);

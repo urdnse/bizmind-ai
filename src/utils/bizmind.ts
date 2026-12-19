@@ -322,3 +322,93 @@ export function getStatusLabel(status: AIProvider['status']): string {
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat('en-US').format(value);
 }
+
+export interface IncomingFetchedModel {
+  modelId: string;
+  name?: string;
+  description?: string;
+  contextWindowTokens?: number | null;
+  capabilities?: AIModel['capabilities'];
+  inputPricePer1M?: number | null;
+  outputPricePer1M?: number | null;
+}
+
+export function makePlaygroundModelKey(providerId: string, modelId: string): string {
+  return `${providerId}::${modelId}`;
+}
+
+export function parsePlaygroundModelKey(
+  key: string,
+): { providerId: string; modelId: string } | null {
+  const sep = key.indexOf('::');
+  if (sep <= 0) return null;
+  const providerId = key.slice(0, sep);
+  const modelId = key.slice(sep + 2);
+  if (!providerId || !modelId) return null;
+  return { providerId, modelId };
+}
+
+export function isModelRegisteredForProvider(
+  models: AIModel[],
+  providerId: string,
+  modelId: string,
+): boolean {
+  const cleanId = modelId.trim();
+  if (!providerId || !cleanId) return false;
+  return models.some((m) => m.providerId === providerId && m.modelId === cleanId);
+}
+
+export function addModelsToLibrary(
+  existingModels: AIModel[],
+  provider: Pick<AIProvider, 'id' | 'name' | 'status' | 'isCustom' | 'defaultModelId'>,
+  incoming: IncomingFetchedModel[],
+  makeIdFn: (prefix: string) => string = (prefix) =>
+    `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+): { models: AIModel[]; added: number; skipped: number; addedModelIds: string[] } {
+  const existingKeys = new Set(existingModels.map((m) => `${m.providerId}::${m.modelId}`));
+  const additions: AIModel[] = [];
+  const addedModelIds: string[] = [];
+  let skipped = 0;
+
+  for (const item of incoming) {
+    const cleanModelId = (item.modelId || '').trim();
+    if (!cleanModelId) continue;
+    const key = makePlaygroundModelKey(provider.id, cleanModelId);
+    if (existingKeys.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    addedModelIds.push(cleanModelId);
+    additions.push({
+      id: makeIdFn('mod'),
+      name: (item.name || '').trim() || cleanModelId,
+      modelId: cleanModelId,
+      providerId: provider.id,
+      providerName: provider.name,
+      category: provider.isCustom ? 'Custom Models' : 'General Purpose',
+      contextWindow:
+        typeof item.contextWindowTokens === 'number' && item.contextWindowTokens > 0
+          ? `${item.contextWindowTokens.toLocaleString()} tokens`
+          : 'Unverified',
+      contextWindowTokens: item.contextWindowTokens ?? null,
+      capabilities: item.capabilities || [],
+      inputPricePer1M: item.inputPricePer1M ?? null,
+      outputPricePer1M: item.outputPricePer1M ?? null,
+      catalogStatus: 'discovered',
+      accessStatus: 'unverified',
+      source: 'api-discovery',
+      availability: provider.status === 'connected' ? 'Available' : 'Limited',
+      description: item.description || `Discovered from ${provider.name}.`,
+      speedTier: 'Fast',
+      isDefault: false,
+    });
+  }
+
+  return {
+    models: [...additions, ...existingModels],
+    added: additions.length,
+    skipped,
+    addedModelIds,
+  };
+}

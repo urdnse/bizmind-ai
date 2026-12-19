@@ -6,12 +6,14 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import type {
+  AIModel,
   AIProvider,
   ApiFormat,
   ConnectionStatus,
@@ -26,13 +28,17 @@ import {
   testProviderConnection,
 } from '../../services/api';
 import {
+  type IncomingFetchedModel,
   type ProviderValidationErrors,
+  isModelRegisteredForProvider,
   validateProviderForm,
 } from '../../utils/bizmind';
 
 interface ProviderFormModalProps {
   open: boolean;
   editingProvider: AIProvider | null;
+  registeredModels?: AIModel[];
+  onAddModels?: (providerId: string, models: IncomingFetchedModel[]) => { added: number; skipped: number };
   onClose: () => void;
   onSave: (payload: ProviderPayload, editingId?: string) => Promise<void>;
   autoTestOnSave?: boolean;
@@ -50,6 +56,8 @@ const PROVIDER_TYPES: ProviderType[] = [
 export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
   open,
   editingProvider,
+  registeredModels = [],
+  onAddModels,
   onClose,
   onSave,
 }) => {
@@ -74,6 +82,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
   const [fetchMessage, setFetchMessage] = useState('');
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [queuedModels, setQueuedModels] = useState<string[]>([]);
 
   const hasSavedKey = Boolean(editingProvider?.hasApiKey);
 
@@ -123,6 +132,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
     setFetchMessage('');
     setModelPickerOpen(false);
     setModelSearch('');
+    setQueuedModels([]);
   }, [open, editingProvider]);
 
   const filteredDiscoveredModels = useMemo(() => {
@@ -181,6 +191,82 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       if (err.fieldErrors.modelId) next.modelId = err.fieldErrors.modelId;
       if (err.fieldErrors.customHeaders) next.customHeaders = err.fieldErrors.customHeaders;
       if (Object.keys(next).length > 0) setErrors(next);
+    }
+  };
+
+  const isModelAdded = (targetModelId: string): boolean => {
+    const clean = targetModelId.trim();
+    if (!clean) return false;
+    if (editingProvider) {
+      return (
+        isModelRegisteredForProvider(registeredModels, editingProvider.id, clean) ||
+        editingProvider.configuredModels.includes(clean) ||
+        queuedModels.includes(clean)
+      );
+    }
+    return queuedModels.includes(clean);
+  };
+
+  const handleAddSingleModel = (model: DiscoveredModelResponse['models'][number]) => {
+    const cleanId = model.modelId.trim();
+    if (!cleanId || isModelAdded(cleanId)) return;
+
+    if (editingProvider && onAddModels) {
+      const outcome = onAddModels(editingProvider.id, [model]);
+      if (outcome.added > 0) {
+        setFetchMessage(`Added "${cleanId}" to Model Library.`);
+      } else {
+        setFetchMessage(`"${cleanId}" is already added.`);
+      }
+      setFetchState('success');
+      return;
+    }
+
+    // New provider not saved yet: queue it so Save imports all queued models under the new provider ID.
+    setQueuedModels((prev) => (prev.includes(cleanId) ? prev : [...prev, cleanId]));
+    setFetchState('success');
+    setFetchMessage(`Queued "${cleanId}" — click Save Provider to add it to Model Library.`);
+  };
+
+  const handleAddAllModels = () => {
+    if (discoveredModels.length === 0) return;
+
+    if (editingProvider && onAddModels) {
+      const outcome = onAddModels(editingProvider.id, discoveredModels);
+      setFetchState('success');
+      if (outcome.added === 0) {
+        setFetchMessage(`All ${outcome.skipped} fetched model(s) are already in Model Library.`);
+      } else {
+        setFetchMessage(
+          `Added ${outcome.added} new model${outcome.added === 1 ? '' : 's'}${outcome.skipped > 0 ? ` (${outcome.skipped} already added)` : ''}.`,
+        );
+      }
+      return;
+    }
+
+    const existing = new Set(queuedModels);
+    let added = 0;
+    let skipped = 0;
+    const nextQueued = [...queuedModels];
+    for (const m of discoveredModels) {
+      const cleanId = m.modelId.trim();
+      if (!cleanId) continue;
+      if (existing.has(cleanId)) {
+        skipped += 1;
+        continue;
+      }
+      existing.add(cleanId);
+      nextQueued.push(cleanId);
+      added += 1;
+    }
+    setQueuedModels(nextQueued);
+    setFetchState('success');
+    if (added === 0) {
+      setFetchMessage(`All ${skipped} fetched model(s) are already queued.`);
+    } else {
+      setFetchMessage(
+        `Queued ${added} model${added === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} already queued)` : ''} — click Save Provider to import into Model Library.`,
+      );
     }
   };
 
@@ -340,9 +426,9 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
     const preset = PROVIDER_PRESETS[type];
     const cleanModel = modelId.trim();
     const existingModels = editingProvider?.configuredModels || [];
-    const nextModels = existingModels.includes(cleanModel)
-      ? existingModels
-      : [cleanModel, ...existingModels];
+    const nextModels = Array.from(
+      new Set([cleanModel, ...existingModels, ...queuedModels].filter(Boolean)),
+    );
     const cleanKey = apiKey.trim();
 
     const payload: ProviderPayload = {
@@ -588,16 +674,25 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
 
                 {modelPickerOpen && discoveredModels.length > 0 && (
                   <div className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-violet-400/25 bg-[var(--bg-card)] shadow-2xl">
-                    <div className="flex items-center gap-2 border-b border-violet-400/15 px-3 py-2">
-                      <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-                      <input
-                        type="text"
-                        value={modelSearch}
-                        onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder="Search fetched models..."
-                        aria-label="Search fetched models"
-                        className="w-full bg-transparent text-xs text-slate-950 outline-none placeholder:text-slate-400 dark:text-white"
-                      />
+                    <div className="flex items-center justify-between gap-2 border-b border-violet-400/15 px-3 py-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                        <input
+                          type="text"
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          placeholder="Search fetched models..."
+                          aria-label="Search fetched models"
+                          className="w-full bg-transparent text-xs text-slate-950 outline-none placeholder:text-slate-400 dark:text-white"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddAllModels}
+                        className="shrink-0 rounded-md border border-violet-500/35 bg-violet-600/15 px-2 py-1 text-[10px] font-semibold text-violet-700 transition-colors hover:bg-violet-600/25 dark:text-violet-200 dark:hover:bg-violet-500/25"
+                      >
+                        Add All Models
+                      </button>
                     </div>
                     <ul
                       role="listbox"
@@ -611,10 +706,18 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
                       ) : (
                         filteredDiscoveredModels.map((m) => {
                           const isSelected = modelId.trim() === m.modelId;
+                          const added = isModelAdded(m.modelId);
                           const hasDistinctName =
                             Boolean(m.name) && m.name.trim() !== m.modelId;
                           return (
-                            <li key={m.modelId} role="option" aria-selected={isSelected}>
+                            <li
+                              key={m.modelId}
+                              role="option"
+                              aria-selected={isSelected}
+                              className={`flex items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-violet-500/10 ${
+                                isSelected ? 'bg-violet-600/15' : ''
+                              }`}
+                            >
                               <button
                                 type="button"
                                 onClick={() => {
@@ -622,27 +725,40 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
                                   setErrors((prev) => ({ ...prev, modelId: undefined }));
                                   setModelPickerOpen(false);
                                 }}
-                                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-violet-500/10 ${
+                                className={`min-w-0 flex-1 text-left ${
                                   isSelected
-                                    ? 'bg-violet-600/15 text-violet-700 dark:text-violet-200'
+                                    ? 'text-violet-700 dark:text-violet-200'
                                     : 'text-slate-800 dark:text-[#E5E2F0]'
                                 }`}
                               >
-                                <div className="min-w-0">
-                                  <div className="truncate font-mono text-xs font-medium">
-                                    {m.modelId}
-                                  </div>
-                                  {hasDistinctName && (
-                                    <div className="truncate text-[11px] text-slate-500 dark:text-[#9E98B3]">
-                                      {m.name}
-                                    </div>
-                                  )}
+                                <div className="truncate font-mono text-xs font-medium">
+                                  {m.modelId}
                                 </div>
-                                {isSelected && (
-                                  <Check
-                                    className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-300"
-                                    aria-hidden="true"
-                                  />
+                                {hasDistinctName && (
+                                  <div className="truncate text-[11px] text-slate-500 dark:text-[#9E98B3]">
+                                    {m.name}
+                                  </div>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={added}
+                                onClick={() => handleAddSingleModel(m)}
+                                aria-label={added ? `${m.modelId} added` : `Add ${m.modelId} to Model Library`}
+                                title={added ? 'Added to Model Library' : 'Add to Model Library'}
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+                                  added
+                                    ? 'cursor-default border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-violet-500/35 bg-violet-600/15 text-violet-700 hover:bg-violet-600/25 dark:text-violet-200 dark:hover:bg-violet-500/25'
+                                }`}
+                              >
+                                {added ? (
+                                  <>
+                                    <Check className="h-3 w-3" aria-hidden="true" />
+                                    Added
+                                  </>
+                                ) : (
+                                  <Plus className="h-3 w-3" aria-hidden="true" />
                                 )}
                               </button>
                             </li>

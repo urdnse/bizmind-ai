@@ -26,6 +26,12 @@ import {
   toStatelessProviderConfig,
 } from './services/api';
 import {
+  type IncomingFetchedModel,
+  addModelsToLibrary,
+  makePlaygroundModelKey,
+  parsePlaygroundModelKey,
+} from './utils/bizmind';
+import {
   buildKnowledgeChunks,
   formatKnowledgeContextForPrompt,
   retrieveRelevantChunks,
@@ -238,18 +244,26 @@ export default function App() {
     return list;
   }, [builtInFreeAI, userProviders, usageEvents]);
 
-  const playgroundModels = useMemo(() => buildModelsFromProviders(providers), [providers]);
-
   const models = useMemo<AIModel[]>(() => {
     const byKey = new Map<string, AIModel>();
     for (const m of buildModelsFromProviders(providers)) {
-      byKey.set(`${m.providerId}::${m.modelId}`, m);
+      byKey.set(makePlaygroundModelKey(m.providerId, m.modelId), m);
     }
     for (const m of customModels) {
-      byKey.set(`${m.providerId}::${m.modelId}`, m);
+      byKey.set(makePlaygroundModelKey(m.providerId, m.modelId), m);
     }
     return Array.from(byKey.values());
   }, [providers, customModels]);
+
+  // Every registered model appears in the AI Playground selector, keyed by exact (providerId, modelId).
+  const playgroundModels = useMemo<AIModel[]>(
+    () =>
+      models.map((m) => ({
+        ...m,
+        id: makePlaygroundModelKey(m.providerId, m.modelId),
+      })),
+    [models],
+  );
 
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastNotice['tone'] = 'success') => {
@@ -707,6 +721,48 @@ export default function App() {
     [modelsSyncing, pushToast, recordUsageEvent, userProviders],
   );
 
+  const handleAddModelsToProvider = useCallback(
+    (providerId: string, incoming: IncomingFetchedModel[]): { added: number; skipped: number } => {
+      const targetProvider = userProviders.find((p) => p.id === providerId);
+      if (!targetProvider) return { added: 0, skipped: 0 };
+
+      const result = addModelsToLibrary(models, targetProvider, incoming, makeId);
+      if (result.added > 0) {
+        const addedSet = new Set(result.addedModelIds);
+        const newEntries = result.models.filter(
+          (m) => m.providerId === providerId && addedSet.has(m.modelId),
+        );
+        setCustomModels((prev) => {
+          const existingKeys = new Set(prev.map((m) => makePlaygroundModelKey(m.providerId, m.modelId)));
+          const fresh = newEntries.filter(
+            (m) => !existingKeys.has(makePlaygroundModelKey(m.providerId, m.modelId)),
+          );
+          return [...fresh, ...prev];
+        });
+        setUserProviders((prev) =>
+          prev.map((p) =>
+            p.id === providerId
+              ? {
+                  ...p,
+                  configuredModels: Array.from(
+                    new Set([...p.configuredModels, ...result.addedModelIds]),
+                  ),
+                }
+              : p,
+          ),
+        );
+        pushToast(
+          result.added === 1 ? 'Model added' : 'Models added',
+          `Added ${result.added} new model${result.added === 1 ? '' : 's'} to ${targetProvider.name}${
+            result.skipped > 0 ? ` (${result.skipped} already added)` : ''
+          }.`,
+        );
+      }
+      return { added: result.added, skipped: result.skipped };
+    },
+    [models, pushToast, userProviders],
+  );
+
   const handleSetDefaultModel = useCallback(
     (model: AIModel) => {
       setSettings((prev) => ({
@@ -752,8 +808,25 @@ export default function App() {
       if (inspectedProviderId === targetId) setInspectedProviderId(null);
       pushToast('Provider removed', `${pendingDelete.item.name} removed from this session.`);
     } else if (pendingDelete.kind === 'model') {
-      setCustomModels((prev) => prev.filter((m) => m.id !== pendingDelete.item.id));
-      pushToast('Model removed', `${pendingDelete.item.name} removed from this session.`);
+      const target = pendingDelete.item;
+      setCustomModels((prev) =>
+        prev.filter((m) => m.id !== target.id && !(m.providerId === target.providerId && m.modelId === target.modelId)),
+      );
+      if (target.providerId !== BUILTIN_PROVIDER_ID) {
+        setUserProviders((prev) =>
+          prev.map((p) => {
+            if (p.id !== target.providerId) return p;
+            const remaining = p.configuredModels.filter((mid) => mid !== target.modelId);
+            return {
+              ...p,
+              configuredModels: remaining,
+              defaultModelId:
+                p.defaultModelId === target.modelId ? remaining[0] || '' : p.defaultModelId,
+            };
+          }),
+        );
+      }
+      pushToast('Model removed', `${target.name} removed from this session.`);
     } else if (pendingDelete.kind === 'conversation') {
       const targetId = pendingDelete.item.id;
       setConversations((prev) => prev.filter((c) => c.id !== targetId));
@@ -1044,8 +1117,8 @@ export default function App() {
 
   const handleSendMessage = useCallback(
     (content: string) => {
-      const [provId, modId] = selectedModelId.split('::');
-      if (!provId || !modId) {
+      const parsed = parsePlaygroundModelKey(selectedModelId);
+      if (!parsed) {
         pushToast(
           'No AI model selected',
           'Configure a BYOK provider or enable the built-in Free AI environment variable.',
@@ -1055,8 +1128,8 @@ export default function App() {
       }
       void executeChat({
         conversationId: activeConversationId,
-        providerId: provId,
-        modelId: modId,
+        providerId: parsed.providerId,
+        modelId: parsed.modelId,
         message: content,
         isRegenerate: false,
       });
@@ -1066,12 +1139,12 @@ export default function App() {
 
   const handleRegenerateLast = useCallback(() => {
     if (!activeConversationId) return;
-    const [provId, modId] = selectedModelId.split('::');
-    if (!provId || !modId) return;
+    const parsed = parsePlaygroundModelKey(selectedModelId);
+    if (!parsed) return;
     void executeChat({
       conversationId: activeConversationId,
-      providerId: provId,
-      modelId: modId,
+      providerId: parsed.providerId,
+      modelId: parsed.modelId,
       isRegenerate: true,
     });
   }, [activeConversationId, executeChat, selectedModelId]);
@@ -1323,6 +1396,8 @@ export default function App() {
       <ProviderFormModal
         open={providerModalOpen}
         editingProvider={editingProvider}
+        registeredModels={models}
+        onAddModels={handleAddModelsToProvider}
         onClose={() => {
           setProviderModalOpen(false);
           setEditingProvider(null);

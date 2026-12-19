@@ -1,0 +1,707 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  History,
+  Paperclip,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { AIModel, AIProvider, ChatMessage, Conversation } from '../../types/bizmind';
+import { SUGGESTED_PROMPTS } from '../../data/mockData';
+import type { ChatStreamMeta } from '../../services/api';
+import { MarkdownContent } from './MarkdownContent';
+import { ProviderBadge } from '../common/ProviderBadge';
+
+export interface FailedChatNotice {
+  message: string;
+  retryLabel: string;
+}
+
+interface PlaygroundViewProps {
+  conversations: Conversation[];
+  activeConversationId: string | null;
+  onSelectConversation: (id: string) => void;
+  onNewConversation: () => void;
+  onRenameConversation: (id: string, title: string) => Promise<void>;
+  onDeleteConversation: (conv: Conversation) => void;
+  models: AIModel[];
+  providers: AIProvider[];
+  selectedModelId: string;
+  onSelectModel: (modelId: string) => void;
+  onSendMessage: (content: string, attachments: string[]) => void;
+  onCancelGeneration: () => void;
+  onRegenerateLast: () => void;
+  isGenerating: boolean;
+  streamingDraft: string;
+  streamingMeta: ChatStreamMeta | null;
+  pendingUserPrompt: string | null;
+  conversationsLoading?: boolean;
+  backendError?: string | null;
+  onRetryLoad?: () => void;
+  failedChat?: FailedChatNotice | null;
+  onRetryFailed?: () => void;
+  onDismissFailed?: () => void;
+  showCodeLineNumbers: boolean;
+}
+
+function formatConversationTimestamp(value: string): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const diffMs = Date.now() - date.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function formatMessageUsage(msg: ChatMessage): string {
+  const parts: string[] = [];
+  const usage = msg.usage;
+  if (usage) {
+    if (usage.inputTokens !== null && usage.inputTokens !== undefined) {
+      parts.push(`${usage.inputTokens.toLocaleString()} in`);
+    }
+    if (usage.outputTokens !== null && usage.outputTokens !== undefined) {
+      parts.push(`${usage.outputTokens.toLocaleString()} out`);
+    }
+    if (usage.totalTokens !== null && usage.totalTokens !== undefined) {
+      parts.push(`${usage.totalTokens.toLocaleString()} tok`);
+    }
+  } else {
+    parts.push('Usage unavailable');
+  }
+  if (msg.latencyMs !== null && msg.latencyMs !== undefined) {
+    parts.push(`${(msg.latencyMs / 1000).toFixed(msg.latencyMs >= 1000 ? 1 : 2)} s`);
+  }
+  return parts.join(' · ');
+}
+
+export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
+  conversations,
+  activeConversationId,
+  onSelectConversation,
+  onNewConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  models,
+  providers,
+  selectedModelId,
+  onSelectModel,
+  onSendMessage,
+  onCancelGeneration,
+  onRegenerateLast,
+  isGenerating,
+  streamingDraft,
+  streamingMeta,
+  pendingUserPrompt,
+  conversationsLoading = false,
+  backendError = null,
+  onRetryLoad,
+  failedChat = null,
+  onRetryFailed,
+  onDismissFailed,
+  showCodeLineNumbers,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editingConvId, setEditingConvId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
+  const activeModel = models.find((m) => m.id === selectedModelId) || models[0] || null;
+  const activeProvider = activeModel
+    ? providers.find((p) => p.id === activeModel.providerId) || null
+    : null;
+  const canSend = Boolean(activeModel && activeProvider && activeProvider.hasApiKey !== false);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeConversation?.messages?.length, isGenerating, streamingDraft, pendingUserPrompt]);
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!draft.trim() || isGenerating || !canSend) return;
+    onSendMessage(draft.trim(), attachments);
+    setDraft('');
+    setAttachments([]);
+  };
+
+  const handleCopyMessage = (msg: ChatMessage) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(msg.content).catch(() => {});
+    }
+    setCopiedId(msg.id);
+    window.setTimeout(() => setCopiedId(null), 1500);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).map((f) => f.name);
+    if (files.length > 0) {
+      setAttachments((prev) => [...prev, ...files].slice(0, 4));
+    }
+    e.target.value = '';
+  };
+
+  const handleCommitRename = async (convId: string) => {
+    const trimmed = editingTitle.trim();
+    setEditingConvId(null);
+    if (!trimmed) return;
+    await onRenameConversation(convId, trimmed);
+  };
+
+  const renderHistoryList = () => (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between border-b border-violet-400/14 p-3.5">
+        <span className="font-display text-sm font-semibold text-slate-950 dark:text-white">
+          History
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            onNewConversation();
+            setHistoryOpen(false);
+          }}
+          className="inline-flex items-center gap-1 rounded-lg bg-violet-600/15 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-600/25 dark:text-violet-200"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          New
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        {conversationsLoading && conversations.length === 0 ? (
+          <p className="p-3 text-xs text-slate-500 dark:text-[#8E89A0]">
+            Loading conversations...
+          </p>
+        ) : conversations.length === 0 ? (
+          <p className="p-3 text-xs text-slate-500 dark:text-[#8E89A0]">
+            {backendError
+              ? 'Conversation history is unavailable while the backend is offline.'
+              : 'No saved conversations yet. Send a message to start your first thread.'}
+          </p>
+        ) : (
+          conversations.map((conv) => {
+            const active = conv.id === activeConversationId;
+            const isEditing = editingConvId === conv.id;
+            return (
+              <div
+                key={conv.id}
+                className={`group flex items-start gap-1 rounded-xl p-2.5 transition-colors ${
+                  active
+                    ? 'bg-violet-600/15 text-slate-950 dark:bg-violet-600/20 dark:text-white'
+                    : 'text-slate-700 hover:bg-violet-500/8 dark:text-[#CFCBE0]'
+                }`}
+              >
+                {isEditing ? (
+                  <form
+                    className="flex min-w-0 flex-1 items-center gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleCommitRename(conv.id);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={editingTitle}
+                      onChange={(e) => setEditingTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setEditingConvId(null);
+                      }}
+                      autoFocus
+                      aria-label="Conversation title"
+                      className="min-w-0 flex-1 rounded-md border border-violet-400/40 bg-[var(--bg-card)] px-2 py-1 text-xs text-slate-950 outline-none dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Save conversation title"
+                      className="rounded-md p-1 text-emerald-500 hover:bg-emerald-500/15"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingConvId(null)}
+                      aria-label="Cancel rename"
+                      className="rounded-md p-1 text-slate-400 hover:bg-violet-500/15"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectConversation(conv.id);
+                        setHistoryOpen(false);
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-xs font-semibold">{conv.title}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-[#8E89A0]">
+                        {conv.modelName || 'No model'} · {formatConversationTimestamp(conv.updatedAt)}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-0.5 opacity-75 sm:opacity-0 sm:group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingConvId(conv.id);
+                          setEditingTitle(conv.title);
+                        }}
+                        aria-label={`Rename conversation ${conv.title}`}
+                        className="rounded-md p-1 text-slate-400 transition-colors hover:bg-violet-500/15 hover:text-violet-400"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteConversation(conv)}
+                        aria-label={`Delete conversation ${conv.title}`}
+                        className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-500/15 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  const visibleMessages = activeConversation?.messages || [];
+  const hasThreadContent =
+    visibleMessages.length > 0 || Boolean(pendingUserPrompt) || isGenerating;
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {/* Desktop Conversation History Sidebar */}
+      <aside className="hidden w-72 shrink-0 border-r border-violet-400/14 bg-[var(--bg-secondary)]/55 md:block">
+        {renderHistoryList()}
+      </aside>
+
+      {/* Mobile History Overlay */}
+      {historyOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-black/65"
+            onClick={() => setHistoryOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full w-72 border-r border-violet-400/20 bg-[var(--bg-secondary)] shadow-2xl">
+            <div className="flex justify-end p-2">
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                aria-label="Close conversation history"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-violet-500/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="h-[calc(100%-3rem)]">{renderHistoryList()}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Central Conversation Area */}
+      <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
+        {/* Top Model Selection Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-400/14 bg-[var(--bg-primary)] px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              aria-label="Open conversation history"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-violet-400/20 text-slate-600 dark:text-violet-200 md:hidden"
+            >
+              <History className="h-4 w-4" />
+            </button>
+
+            {activeProvider && <ProviderBadge type={activeProvider.type} size="sm" />}
+
+            <div className="min-w-0">
+              <label htmlFor="playground-model-select" className="sr-only">
+                Select AI model
+              </label>
+              <select
+                id="playground-model-select"
+                value={models.length > 0 ? selectedModelId : ''}
+                onChange={(e) => onSelectModel(e.target.value)}
+                disabled={models.length === 0 || isGenerating}
+                className="max-w-[240px] rounded-lg border border-violet-400/20 bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 outline-none focus:border-violet-500 disabled:opacity-60 dark:text-white sm:max-w-xs"
+              >
+                {models.length === 0 ? (
+                  <option value="">No configured models</option>
+                ) : (
+                  models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} — {m.providerName}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-[#9E98B3]">
+            {activeProvider && (
+              <span className="hidden sm:inline">
+                {activeProvider.name} · {activeProvider.apiFormat}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onNewConversation}
+              disabled={isGenerating}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-400/20 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-violet-500/10 disabled:opacity-50 dark:text-violet-100 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              New Chat
+            </button>
+          </div>
+        </div>
+
+        {/* Backend Unreachable Notice */}
+        {backendError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-700 dark:text-rose-200 sm:px-6">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{backendError}</span>
+            </div>
+            {onRetryLoad && (
+              <button
+                type="button"
+                onClick={onRetryLoad}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 px-2.5 py-1 text-xs font-medium hover:bg-rose-500/15"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Message Stream or Welcome Empty State */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          {!hasThreadContent ? (
+            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center py-8 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500/25 via-violet-600/20 to-indigo-600/20 border border-violet-400/30 shadow-[0_0_40px_rgba(124,58,237,0.3)]">
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-7 w-7 text-violet-500 dark:text-violet-300"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                >
+                  <path d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Z" strokeLinejoin="round" />
+                  <path d="M12 8.2v7.6M8.3 10.2l7.4 3.6" strokeLinecap="round" />
+                </svg>
+              </div>
+              <h1 className="mt-6 font-display text-2xl font-bold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
+                How can I help your business today?
+              </h1>
+              <p className="mt-2 text-sm text-slate-600 dark:text-[#B4B0C2]">
+                {canSend
+                  ? `Connected via ${activeProvider?.name}. Choose a model and start a conversation.`
+                  : backendError
+                    ? 'Start the Python Flask backend and configure an AI provider with an API key to send real prompts.'
+                    : 'Configure an AI provider with a valid API key in AI Providers to start chatting.'}
+              </p>
+
+              <div className="mt-8 grid w-full gap-2.5 sm:grid-cols-2">
+                {SUGGESTED_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={!canSend || isGenerating}
+                    onClick={() => onSendMessage(prompt, [])}
+                    className="biz-surface rounded-xl px-4 py-3.5 text-left text-sm font-medium text-slate-800 transition-colors hover:border-violet-400/45 hover:bg-violet-500/8 disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#E5E2F0]"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-6">
+              {visibleMessages.map((msg, idx) => {
+                const isUser = msg.role === 'user';
+                const isLastAssistant = !isUser && idx === visibleMessages.length - 1;
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-[#8E89A0]">
+                      <span className="font-medium text-slate-700 dark:text-[#CFCBE0]">
+                        {isUser ? 'You' : msg.modelName || msg.modelId || activeModel?.name}
+                      </span>
+                      {!isUser && msg.providerName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{msg.providerName}</span>
+                        </>
+                      )}
+                      {msg.timestamp && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">{msg.timestamp}</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div
+                      className={`max-w-[92%] rounded-2xl px-5 py-4 sm:max-w-[85%] ${
+                        isUser
+                          ? 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white text-sm leading-relaxed shadow-[0_8px_28px_rgba(124,58,237,0.22)]'
+                          : 'biz-surface w-full text-slate-900 dark:text-[#E5E2F0]'
+                      }`}
+                    >
+                      {isUser ? (
+                        <div>
+                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap gap-2 text-[11px] text-violet-100">
+                              {msg.attachments.map((file) => (
+                                <span
+                                  key={file}
+                                  className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5"
+                                >
+                                  <Paperclip className="h-3 w-3" aria-hidden="true" />
+                                  {file}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <MarkdownContent
+                          content={msg.content}
+                          showLineNumbers={showCodeLineNumbers}
+                        />
+                      )}
+                    </div>
+
+                    {!isUser && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-violet-500/10 hover:text-slate-900 dark:text-[#9E98B3] dark:hover:text-white"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          {copiedId === msg.id ? 'Copied' : 'Copy'}
+                        </button>
+                        {isLastAssistant && (
+                          <button
+                            type="button"
+                            onClick={onRegenerateLast}
+                            disabled={isGenerating || !canSend}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-violet-500/10 hover:text-slate-900 disabled:opacity-50 dark:text-[#9E98B3] dark:hover:text-white"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            Regenerate
+                          </button>
+                        )}
+                        <span className="ml-1 text-[11px] tabular-nums text-slate-500 dark:text-[#8E89A0]">
+                          {formatMessageUsage(msg)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {pendingUserPrompt && (
+                <div className="flex flex-col items-end">
+                  <div className="mb-1.5 text-[11px] text-slate-500 dark:text-[#8E89A0]">
+                    You · Sending...
+                  </div>
+                  <div className="max-w-[92%] rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-600 px-5 py-4 text-sm leading-relaxed text-white opacity-90 shadow-[0_8px_28px_rgba(124,58,237,0.22)] sm:max-w-[85%]">
+                    <p className="whitespace-pre-wrap">{pendingUserPrompt}</p>
+                  </div>
+                </div>
+              )}
+
+              {isGenerating && (
+                <div className="flex flex-col items-start">
+                  <div className="mb-1.5 text-[11px] text-slate-500 dark:text-[#8E89A0]">
+                    {streamingMeta?.modelName || activeModel?.name || 'AI Provider'}
+                    {streamingMeta?.providerName ? ` · ${streamingMeta.providerName}` : ''} ·{' '}
+                    {streamingDraft ? 'Streaming response...' : 'Generating response...'}
+                  </div>
+                  {streamingDraft ? (
+                    <div className="biz-surface w-full max-w-[92%] rounded-2xl px-5 py-4 text-slate-900 dark:text-[#E5E2F0] sm:max-w-[85%]">
+                      <MarkdownContent
+                        content={streamingDraft}
+                        showLineNumbers={showCodeLineNumbers}
+                      />
+                    </div>
+                  ) : (
+                    <div className="biz-surface flex items-center gap-2 rounded-2xl px-5 py-4">
+                      <span className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft" />
+                      <span
+                        className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft"
+                        style={{ animationDelay: '0.2s' }}
+                      />
+                      <span
+                        className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft"
+                        style={{ animationDelay: '0.4s' }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              <div ref={endRef} />
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Multiline Message Composer */}
+        <div className="border-t border-violet-400/14 bg-[var(--bg-primary)] px-4 py-3.5 sm:px-8">
+          <form onSubmit={handleSubmit} className="mx-auto max-w-3xl">
+            {failedChat && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="break-words">{failedChat.message}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onRetryFailed && (
+                    <button
+                      type="button"
+                      onClick={onRetryFailed}
+                      disabled={isGenerating || !canSend}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 py-1 font-medium hover:bg-rose-500/30 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      {failedChat.retryLabel}
+                    </button>
+                  )}
+                  {onDismissFailed && (
+                    <button
+                      type="button"
+                      onClick={onDismissFailed}
+                      aria-label="Dismiss error"
+                      className="rounded-lg p-1 hover:bg-rose-500/20"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {attachments.map((file) => (
+                  <span
+                    key={file}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-700 dark:text-violet-200"
+                  >
+                    <Paperclip className="h-3 w-3" aria-hidden="true" />
+                    {file}
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((a) => a !== file))}
+                      aria-label={`Remove attachment ${file}`}
+                      className="hover:text-rose-400"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="biz-surface flex items-end gap-2 rounded-2xl p-2.5 focus-within:border-violet-500">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                onChange={handleFileChange}
+                className="hidden"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach business file"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-violet-500/10 hover:text-slate-900 dark:text-[#A9A3BC] dark:hover:text-white"
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+
+              <textarea
+                rows={2}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                disabled={isGenerating}
+                placeholder={
+                  canSend
+                    ? `Message ${activeModel?.name || 'selected model'}... (Shift + Enter for new line)`
+                    : 'Configure an active provider in AI Providers to send messages...'
+                }
+                aria-label="Message prompt"
+                className="max-h-36 flex-1 resize-none bg-transparent py-2 text-sm text-slate-950 outline-none placeholder:text-slate-400 disabled:opacity-60 dark:text-white"
+              />
+
+              {isGenerating ? (
+                <button
+                  type="button"
+                  onClick={onCancelGeneration}
+                  aria-label="Cancel generation"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white transition-colors hover:bg-rose-500"
+                >
+                  <Square className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!draft.trim() || !canSend}
+                  aria-label="Send message"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white transition-colors hover:bg-violet-500 disabled:opacity-40"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-[#8E89A0]">
+              Responses are generated by your selected configured AI provider and saved to the backend database.
+            </p>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

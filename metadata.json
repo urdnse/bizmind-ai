@@ -1,0 +1,6 @@
+{
+  "name": "BizMind AI",
+  "description": "Your Business. Your AI. Your Intelligence. A universal AI-powered business assistant platform with custom AI provider management, multi-model library, AI playground, and business analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

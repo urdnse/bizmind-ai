@@ -1,0 +1,215 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-primary: #F7F6FB;
+  --bg-secondary: #EFEBF8;
+  --bg-card: #FFFFFF;
+  --bg-elevated: #F3F0FA;
+  --border-subtle: rgba(109, 40, 217, 0.14);
+  --border-strong: rgba(109, 40, 217, 0.28);
+  --text-primary: #0F0A1E;
+  --text-secondary: #524B68;
+  --text-muted: #6E6785;
+  --accent-primary: #7C3AED;
+  --accent-secondary: #6D28D9;
+  --accent-soft: rgba(124, 58, 237, 0.1);
+  --accent-cyan: #0284C7;
+}
+
+.dark {
+  --bg-primary: #080611;
+  --bg-secondary: #0D091A;
+  --bg-card: #130D24;
+  --bg-elevated: #1B1230;
+  --border-subtle: rgba(167, 139, 250, 0.16);
+  --border-strong: rgba(167, 139, 250, 0.34);
+  --text-primary: #F8FAFC;
+  --text-secondary: #B4B0C2;
+  --text-muted: #8E89A0;
+  --accent-primary: #7C3AED;
+  --accent-secondary: #8B5CF6;
+  --accent-soft: rgba(124, 58, 237, 0.16);
+  --accent-cyan: #38BDF8;
+}
+
+@theme inline {
+  --font-display: "Manrope", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  overflow-x: hidden;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom hairline glass surface for dark & light harmony */
+.biz-surface {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.biz-surface-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.biz-glass {
+  background: rgba(19, 13, 36, 0.68);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(167, 139, 250, 0.18);
+}
+
+.biz-hero-dome {
+  background:
+    radial-gradient(60% 52% at 50% 0%, rgba(167, 139, 250, 0.28) 0%, rgba(124, 58, 237, 0.18) 32%, rgba(8, 6, 17, 0) 74%),
+    radial-gradient(35% 32% at 22% 18%, rgba(56, 189, 248, 0.08) 0%, rgba(8, 6, 17, 0) 70%),
+    radial-gradient(35% 32% at 78% 22%, rgba(139, 92, 246, 0.14) 0%, rgba(8, 6, 17, 0) 70%);
+}
+
+.biz-hero-ring {
+  border-radius: 9999px;
+  border: 1px solid rgba(196, 181, 253, 0.22);
+  box-shadow:
+    inset 0 24px 64px rgba(139, 92, 246, 0.26),
+    0 -14px 64px rgba(124, 58, 237, 0.22),
+    0 0 110px rgba(124, 58, 237, 0.14);
+}
+
+.biz-card-rim {
+  position: relative;
+  overflow: hidden;
+}
+
+.biz-card-rim::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(155deg, rgba(196, 181, 253, 0.34), rgba(124, 58, 237, 0.05) 45%, rgba(56, 189, 248, 0.12));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.biz-subtle-grid {
+  background-image:
+    linear-gradient(to right, rgba(167, 139, 250, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 139, 250, 0.045) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 75% 65% at 50% 25%, #000 20%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 25%, #000 20%, transparent 80%);
+}
+
+@keyframes orbitSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbitReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes floatSubtle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes pulseSoft {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.animate-orbit-slow {
+  animation: orbitSlow 38s linear infinite;
+}
+
+.animate-orbit-reverse {
+  animation: orbitReverse 52s linear infinite;
+}
+
+.animate-float-subtle {
+  animation: floatSubtle 7s ease-in-out infinite;
+}
+
+.animate-float-delayed {
+  animation: floatSubtle 8.5s ease-in-out 1.2s infinite;
+}
+
+.animate-pulse-soft {
+  animation: pulseSoft 4.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-orbit-slow,
+  .animate-orbit-reverse,
+  .animate-float-subtle,
+  .animate-float-delayed,
+  .animate-pulse-soft {
+    animation: none;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(167, 139, 250, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(167, 139, 250, 0.38);
+}

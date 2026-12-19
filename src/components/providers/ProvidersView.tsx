@@ -78,7 +78,7 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-slate-600 dark:text-[#B4B0C2]">
             Connect your preferred AI providers and manage all your models from one unified workspace.
-            Keys remain encrypted server-side and connection checks verify real endpoints.
+            BYOK keys stay in your browser tab&apos;s sessionStorage and are never persisted server-side.
           </p>
         </div>
 

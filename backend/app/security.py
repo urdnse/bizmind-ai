@@ -1,19 +1,14 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import ipaddress
 import json
 import logging
-import os
 import re
 import socket
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
-
-_DEV_KEY_FILENAME = ".encryption_key"
 
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _RESERVED_HEADERS = {
@@ -55,7 +50,7 @@ class EndpointValidationError(ValueError):
 
 
 def mask_secret(raw_value: str | None) -> str:
-    """Return a masked representation of a stored API credential."""
+    """Return a masked representation of an API credential."""
     if not raw_value:
         return "Not configured"
     trimmed = raw_value.strip()
@@ -67,107 +62,24 @@ def mask_secret(raw_value: str | None) -> str:
 
 
 def is_masked_secret(raw_value: str | None) -> bool:
-    """Detect masked placeholder strings so updates never overwrite real encrypted keys."""
+    """Detect masked placeholder strings so they are never treated as real credentials."""
     if not raw_value:
         return False
     trimmed = raw_value.strip()
     return trimmed == "Not configured" or "••••" in trimmed
 
 
-def load_or_create_dev_encryption_key(instance_dir: Any) -> str:
-    """Load or securely create a persistent local-dev Fernet key inside instance/.
-
-    Never used in production (production startup fails fast if ENCRYPTION_KEY is unset).
-    """
-    from pathlib import Path
-    from cryptography.fernet import Fernet
-
-    inst = Path(instance_dir)
-    inst.mkdir(parents=True, exist_ok=True)
-    key_path = inst / _DEV_KEY_FILENAME
-
-    if key_path.exists():
-        existing = key_path.read_text(encoding="utf-8").strip()
-        if existing:
-            return existing
-
-    generated = Fernet.generate_key().decode("utf-8")
-    try:
-        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(generated)
-        return generated
-    except FileExistsError:
-        existing = key_path.read_text(encoding="utf-8").strip()
-        if existing:
-            return existing
-        raise RuntimeError(f"Failed to read persistent development key file: {key_path}")
-
-
-def _resolve_active_encryption_key(explicit_key: str = "") -> str:
-    """Resolve ENCRYPTION_KEY from argument, active Flask app config, or environment."""
-    cleaned = (explicit_key or "").strip()
-    if cleaned:
-        return cleaned
-
-    try:
-        from flask import current_app, has_app_context
-
-        if has_app_context():
-            cfg_key = str(current_app.config.get("ENCRYPTION_KEY") or "").strip()
-            if cfg_key:
-                return cfg_key
-    except ImportError:
-        pass
-
-    env_key = os.getenv("ENCRYPTION_KEY", "").strip()
-    if env_key:
-        return env_key
-
-    raise RuntimeError(
-        "ENCRYPTION_KEY is not configured. Generate a persistent Fernet key and set "
-        "ENCRYPTION_KEY in backend/.env before encrypting or decrypting credentials."
-    )
-
-
-def _derive_fernet(secret_key: str):
-    """Build a Fernet instance from a valid Fernet key or deterministic SHA-256 derivation."""
-    from cryptography.fernet import Fernet
-
-    cleaned = (secret_key or "").strip()
-    if not cleaned:
-        raise RuntimeError("ENCRYPTION_KEY must not be empty.")
-    try:
-        return Fernet(cleaned.encode("utf-8"))
-    except Exception:
-        digest = hashlib.sha256(cleaned.encode("utf-8")).digest()
-        return Fernet(base64.urlsafe_b64encode(digest))
-
-
-def encrypt_secret(plaintext: str, encryption_key: str = "") -> str:
-    """Encrypt an API key using Fernet authenticated encryption before DB storage."""
-    cleaned = (plaintext or "").strip()
-    if not cleaned:
-        return ""
-    key = _resolve_active_encryption_key(encryption_key)
-    token = _derive_fernet(key).encrypt(cleaned.encode("utf-8"))
-    return token.decode("utf-8")
-
-
-def decrypt_secret(ciphertext: str, encryption_key: str = "") -> str:
-    """Decrypt a stored API key strictly inside server-side request handlers."""
-    from cryptography.fernet import InvalidToken
-
-    if not ciphertext:
-        return ""
-    key = _resolve_active_encryption_key(encryption_key)
-    try:
-        raw = _derive_fernet(key).decrypt(ciphertext.encode("utf-8"))
-        return raw.decode("utf-8")
-    except InvalidToken as exc:
-        raise ValueError(
-            "Stored credential could not be decrypted with the current ENCRYPTION_KEY."
-        ) from exc
+def redact_secrets(message: str, secrets: Iterable[str | None]) -> str:
+    """Strip any accidental echo of API credentials or tokens from outbound strings."""
+    cleaned = message or "Provider request failed."
+    for secret in secrets:
+        if secret:
+            trimmed = secret.strip()
+            if len(trimmed) >= 4:
+                cleaned = cleaned.replace(trimmed, "[REDACTED]")
+    # Also redact common Bearer tokens echoed in error messages.
+    cleaned = re.sub(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*", "Bearer [REDACTED]", cleaned)
+    return cleaned[:400]
 
 
 def _is_public_global_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -256,7 +168,7 @@ def validate_custom_headers(raw_headers: str | dict[str, Any] | None) -> tuple[b
         try:
             parsed = json.loads(raw_headers)
         except json.JSONDecodeError:
-            return False, {}, "Custom headers must be valid JSON (e.g. {\"X-Workspace\": \"prod\"})."
+            return False, {}, 'Custom headers must be valid JSON (e.g. {"X-Workspace": "prod"}).'
     elif isinstance(raw_headers, dict):
         parsed = raw_headers
     else:
@@ -372,3 +284,13 @@ def safe_http_request(
         return response
 
     raise EndpointValidationError("Endpoint redirect limit reached.")
+
+
+def apply_security_headers(response):
+    """Attach baseline defensive HTTP security headers to API responses."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store"
+    return response

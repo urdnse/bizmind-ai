@@ -8,6 +8,7 @@ interface SettingsViewProps {
   models: AIModel[];
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onSaveToast: () => void;
+  onResetSession?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -16,6 +17,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   models,
   onUpdateSettings,
   onSaveToast,
+  onResetSession,
 }) => {
   const providerModels = models.filter((m) => m.providerId === settings.defaultProviderId);
   const selectableModels = providerModels.length > 0 ? providerModels : models;
@@ -355,6 +357,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Browser Session Storage & Reset */}
+      <section className="biz-surface rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
+              Temporary Browser Session
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-[#A1A1AA]">
+              All conversations, BYOK provider configurations, API keys, models, and temporary
+              Knowledge Base items are stored only in this browser tab&apos;s sessionStorage —
+              never on the server or in a database. Note: sessionStorage is accessible to
+              same-origin JavaScript, and browser session-restore features may preserve it across restarts.
+            </p>
+          </div>
+          {onResetSession && (
+            <button
+              type="button"
+              onClick={onResetSession}
+              className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-300 whitespace-nowrap shrink-0"
+            >
+              Reset Session Data
+            </button>
+          )}
         </div>
       </section>
     </div>

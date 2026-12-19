@@ -4,7 +4,6 @@ import json
 
 from flask import Blueprint, Response, jsonify, request, stream_with_context
 
-from ..extensions import db
 from ..services.chat_service import (
     ChatServiceError,
     execute_chat_completion,
@@ -55,7 +54,7 @@ def _build_sse_response(prepared) -> Response:
         status=200,
         mimetype="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-store",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
@@ -64,7 +63,7 @@ def _build_sse_response(prepared) -> Response:
 
 @chat_bp.post("/send")
 def send_message():
-    """Send a real chat message to the selected configured AI provider (JSON or SSE)."""
+    """Stateless chat completion endpoint (JSON or SSE) for built-in Free AI or BYOK."""
     try:
         payload = _json_body()
         use_stream = _wants_stream(payload)
@@ -74,25 +73,26 @@ def send_message():
         result = execute_chat_completion(prepared)
         return jsonify(result), 200
     except ChatServiceError as exc:
-        db.session.rollback()
         return _error_response(exc)
 
 
 @chat_bp.post("/stream")
 def stream_message():
-    """Stream a real chat response over Server-Sent Events (SSE)."""
+    """Stateless Server-Sent Events (SSE) streaming chat endpoint."""
     try:
         payload = _json_body()
-        prepared = prepare_chat_request(payload, force_regenerate=bool(payload.get("regenerate", False)))
+        prepared = prepare_chat_request(
+            payload,
+            force_regenerate=bool(payload.get("regenerate", False)),
+        )
         return _build_sse_response(prepared)
     except ChatServiceError as exc:
-        db.session.rollback()
         return _error_response(exc)
 
 
 @chat_bp.post("/regenerate")
 def regenerate_message():
-    """Regenerate the last assistant reply while preserving the original user message."""
+    """Stateless regeneration endpoint using client-supplied conversation history."""
     try:
         payload = _json_body()
         use_stream = _wants_stream(payload)
@@ -102,5 +102,4 @@ def regenerate_message():
         result = execute_chat_completion(prepared)
         return jsonify(result), 200
     except ChatServiceError as exc:
-        db.session.rollback()
         return _error_response(exc)

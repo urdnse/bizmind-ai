@@ -241,7 +241,7 @@ export const ModelLibraryView: React.FC<ModelLibraryViewProps> = ({
           </h2>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
             {backendError
-              ? 'Start the Python Flask backend on http://127.0.0.1:5000 and retry to load models.'
+              ? 'Unable to reach the API right now. Retry to refresh built-in Free AI models.'
               : models.length === 0
                 ? 'Sync models from a configured provider or register a model manually.'
                 : 'Clear your search or choose another provider category.'}

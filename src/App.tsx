@@ -1,44 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  DEFAULT_SETTINGS,
-  INITIAL_KNOWLEDGE,
-  INITIAL_PROVIDERS,
-} from './data/mockData';
+import { DEFAULT_SETTINGS } from './data/mockData';
 import type {
   AIModel,
   AIProvider,
   AppMode,
   AppSettings,
+  BuiltInFreeAIStatus,
+  ChatMessage,
   Conversation,
   DashboardRoute,
   KnowledgeEntry,
+  SessionUsageEvent,
   ToastNotice,
 } from './types/bizmind';
 import {
   type ChatStreamMeta,
-  type ConversationListParams,
-  createModel,
-  createProvider,
-  deleteConversation,
-  deleteModel,
-  deleteProvider,
-  getConversation,
-  listConversations,
-  listModels,
-  listProviders,
   type ModelWritePayload,
-  type PaginationMeta,
   type ProviderPayload,
+  discoverProviderModels,
+  getPublicConfig,
   regenerateChatMessage,
-  renameConversation,
   sendChatMessage,
-  setDefaultProvider,
   streamChatMessage,
-  syncModels,
   testProviderConnection,
-  updateModel,
-  updateProvider,
+  toStatelessProviderConfig,
 } from './services/api';
+import {
+  buildKnowledgeChunks,
+  formatKnowledgeContextForPrompt,
+  retrieveRelevantChunks,
+} from './services/knowledgeEngine';
+import {
+  loadSessionState,
+  resetSessionState,
+  saveSessionState,
+} from './services/sessionStore';
 import { LandingPage } from './components/landing/LandingPage';
 import { DashboardShell } from './components/layout/DashboardShell';
 import { OverviewView } from './components/dashboard/OverviewView';
@@ -55,6 +51,8 @@ import { SettingsView } from './components/dashboard/SettingsView';
 import { SupportView } from './components/dashboard/SupportView';
 import { ConfirmDialog } from './components/common/ConfirmDialog';
 import { ToastStack } from './components/common/ToastStack';
+
+const BUILTIN_PROVIDER_ID = 'builtin-free-ai';
 
 type PendingDelete =
   | { kind: 'provider'; item: AIProvider }
@@ -75,40 +73,83 @@ type FailedChatAttempt = {
   };
 };
 
+type ConversationQuery = {
+  q?: string;
+  providerId?: string;
+  modelId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sort?: 'newest' | 'oldest';
+  page?: number;
+  pageSize?: number;
+};
+
+type PaginationMeta = {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function makeTitleFromPrompt(prompt: string): string {
+  const collapsed = prompt.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return 'New Conversation';
+  const words = collapsed.split(' ').slice(0, 6).join(' ');
+  return words.length < collapsed.length ? `${words.slice(0, 64)}...` : words.slice(0, 72);
+}
+
 function buildModelsFromProviders(providers: AIProvider[]): AIModel[] {
   const result: AIModel[] = [];
   for (const prov of providers) {
     const seen = new Set<string>();
-    const rawList = [prov.defaultModelId, ...(Array.isArray(prov.configuredModels) ? prov.configuredModels : [])];
+    const rawList = [
+      prov.defaultModelId,
+      ...(Array.isArray(prov.configuredModels) ? prov.configuredModels : []),
+    ];
     for (const rawId of rawList) {
       const modelId = String(rawId || '').trim();
       if (!modelId || seen.has(modelId)) continue;
       seen.add(modelId);
       result.push({
         id: `${prov.id}::${modelId}`,
-        name: modelId,
+        name: prov.id === BUILTIN_PROVIDER_ID ? `${modelId} (Built-in Free AI)` : modelId,
         modelId,
         providerId: prov.id,
         providerName: prov.name,
         category: prov.isCustom ? 'Custom Models' : 'General Purpose',
-        contextWindow: 'Configured',
-        availability: prov.status === 'connected' ? 'Available' : prov.hasApiKey === false ? 'Offline' : 'Limited',
-        description: `Configured via ${prov.name} (${prov.apiFormat}).`,
+        contextWindow: prov.id === BUILTIN_PROVIDER_ID ? 'Server configured' : 'Session configured',
+        availability:
+          prov.status === 'connected'
+            ? 'Available'
+            : prov.hasApiKey === false
+              ? 'Offline'
+              : 'Limited',
+        description:
+          prov.id === BUILTIN_PROVIDER_ID
+            ? 'Default platform-provided AI model configured via server environment variables.'
+            : `Configured in browser session via ${prov.name} (${prov.apiFormat}).`,
         speedTier: 'Fast',
+        isDefault: prov.isDefault && modelId === prov.defaultModelId,
       });
     }
   }
   return result;
 }
 
-function normalizeConversation(raw: Conversation): Conversation {
-  return {
-    ...raw,
-    messages: Array.isArray(raw.messages) ? raw.messages : [],
-  };
-}
-
 export default function App() {
+  const initialSession = useMemo(() => loadSessionState(), []);
+
   const [mode, setMode] = useState<AppMode>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -118,27 +159,36 @@ export default function App() {
   });
   const [activeRoute, setActiveRoute] = useState<DashboardRoute>('overview');
 
-  const [providers, setProviders] = useState<AIProvider[]>(INITIAL_PROVIDERS);
-  const [backendProvidersLoaded, setBackendProvidersLoaded] = useState(false);
-  const [models, setModels] = useState<AIModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [builtInFreeAI, setBuiltInFreeAI] = useState<BuiltInFreeAIStatus>({
+    available: false,
+    provider: null,
+    model: null,
+    apiFormat: null,
+  });
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const [userProviders, setUserProviders] = useState<AIProvider[]>(initialSession.providers);
+  const [customModels, setCustomModels] = useState<AIModel[]>(initialSession.models);
   const [modelsSyncing, setModelsSyncing] = useState(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<AIModel | null>(null);
 
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [tableConversations, setTableConversations] = useState<Conversation[]>([]);
-  const [tablePagination, setTablePagination] = useState<PaginationMeta | null>(null);
-  const [tableAvailableModels, setTableAvailableModels] = useState<string[]>([]);
-  const [tableLoading, setTableLoading] = useState(false);
-  const [tableError, setTableError] = useState<string | null>(null);
-  const lastConvQueryRef = useRef<ConversationListParams>({ sort: 'newest', page: 1, pageSize: 20 });
+  const [conversations, setConversations] = useState<Conversation[]>(initialSession.conversations);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(
+    initialSession.activeConversationId,
+  );
+  const [convQuery, setConvQuery] = useState<ConversationQuery>({
+    sort: 'newest',
+    page: 1,
+    pageSize: 20,
+  });
 
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>(INITIAL_KNOWLEDGE);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>(
+    initialSession.knowledgeEntries,
+  );
+  const [settings, setSettings] = useState<AppSettings>(initialSession.settings);
+  const [selectedModelId, setSelectedModelId] = useState<string>(initialSession.selectedModelId);
+  const [usageEvents, setUsageEvents] = useState<SessionUsageEvent[]>(initialSession.usageEvents);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingDraft, setStreamingDraft] = useState('');
@@ -147,16 +197,90 @@ export default function App() {
   const [failedChat, setFailedChat] = useState<FailedChatAttempt | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const [providersLoading, setProvidersLoading] = useState(false);
-  const [providersError, setProvidersError] = useState<string | null>(null);
-  const [conversationsLoading, setConversationsLoading] = useState(false);
-  const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<AIProvider | null>(null);
   const [inspectedProviderId, setInspectedProviderId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
+  const knowledgeChunks = useMemo(
+    () => buildKnowledgeChunks(knowledgeEntries),
+    [knowledgeEntries],
+  );
+
+  // Combine optional server-configured built-in Free AI provider with user's BYOK providers.
+  const providers = useMemo<AIProvider[]>(() => {
+    const list: AIProvider[] = [...userProviders];
+    if (builtInFreeAI.available && builtInFreeAI.model && builtInFreeAI.provider) {
+      const builtInEntry: AIProvider = {
+        id: BUILTIN_PROVIDER_ID,
+        name: `BizMind Free AI (${builtInFreeAI.provider})`,
+        type: (builtInFreeAI.provider as AIProvider['type']) || 'custom-openai',
+        category: 'Built-in Free AI (Server Managed)',
+        apiFormat: (builtInFreeAI.apiFormat as AIProvider['apiFormat']) || 'openai-compatible',
+        baseUrl: 'Managed via Vercel environment variables',
+        apiKey: '',
+        hasApiKey: true,
+        defaultModelId: builtInFreeAI.model,
+        configuredModels: [builtInFreeAI.model],
+        status: 'connected',
+        lastTested: 'Server configured',
+        lastUsed: 'Session',
+        latencyLabel: '—',
+        monthlyRequests: usageEvents.filter(
+          (e) => e.providerId === BUILTIN_PROVIDER_ID && e.requestType === 'chat',
+        ).length,
+        isDefault: !userProviders.some((p) => p.isDefault),
+        notes: 'Uses the server-only environment variable. No API key is sent to or stored in the browser.',
+      };
+      return [builtInEntry, ...list];
+    }
+    return list;
+  }, [builtInFreeAI, userProviders, usageEvents]);
+
+  const playgroundModels = useMemo(() => buildModelsFromProviders(providers), [providers]);
+
+  const models = useMemo<AIModel[]>(() => {
+    const byKey = new Map<string, AIModel>();
+    for (const m of buildModelsFromProviders(providers)) {
+      byKey.set(`${m.providerId}::${m.modelId}`, m);
+    }
+    for (const m of customModels) {
+      byKey.set(`${m.providerId}::${m.modelId}`, m);
+    }
+    return Array.from(byKey.values());
+  }, [providers, customModels]);
+
+  const pushToast = useCallback(
+    (title: string, description?: string, tone: ToastNotice['tone'] = 'success') => {
+      const id = makeId('toast');
+      setToasts((prev) => [...prev, { id, title, description, tone }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    [],
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const recordUsageEvent = useCallback(
+    (evt: Omit<SessionUsageEvent, 'id' | 'timestamp'>) => {
+      setUsageEvents((prev) => [
+        ...prev.slice(-199),
+        {
+          ...evt,
+          id: makeId('evt'),
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    },
+    [],
+  );
+
+  // Apply theme class.
   useEffect(() => {
     const root = document.documentElement;
     if (mode === 'landing') {
@@ -166,268 +290,169 @@ export default function App() {
     }
   }, [mode, settings.theme]);
 
-  const loadModels = useCallback(async () => {
-    setModelsLoading(true);
-    setModelsError(null);
+  // Persist user-specific state to browser sessionStorage (never localStorage or server).
+  useEffect(() => {
+    saveSessionState({
+      version: 1,
+      providers: userProviders,
+      models: customModels,
+      conversations,
+      activeConversationId,
+      selectedProviderId: settings.defaultProviderId,
+      selectedModelId,
+      knowledgeEntries,
+      knowledgeChunks,
+      settings,
+      usageEvents,
+    });
+  }, [
+    userProviders,
+    customModels,
+    conversations,
+    activeConversationId,
+    selectedModelId,
+    knowledgeEntries,
+    knowledgeChunks,
+    settings,
+    usageEvents,
+  ]);
+
+  // Fetch safe public config (built-in Free AI availability — never any secret key).
+  const refreshPublicConfig = useCallback(async () => {
+    setApiError(null);
     try {
-      const data = await listModels({ pageSize: 200 });
-      if (!data || !Array.isArray(data.models)) {
-        throw new Error(
-          'Unexpected response from /api/models. Ensure the Python Flask server is running on port 5000.',
-        );
-      }
-      setModels(data.models);
+      const cfg = await getPublicConfig();
+      setBuiltInFreeAI(cfg.builtInFreeAI);
     } catch (err) {
-      setModels([]);
-      setModelsError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load the model library from the Python Flask backend.',
+      setApiError(
+        err instanceof Error ? err.message : 'Unable to reach the BizMind AI API.',
       );
-    } finally {
-      setModelsLoading(false);
     }
   }, []);
 
-  const playgroundModels = useMemo(() => {
-    if (!backendProvidersLoaded) return [];
-    return buildModelsFromProviders(providers);
-  }, [backendProvidersLoaded, providers]);
+  useEffect(() => {
+    void refreshPublicConfig();
+  }, [refreshPublicConfig]);
 
+  // Keep selectedModelId valid.
   useEffect(() => {
     if (playgroundModels.length === 0) {
       if (selectedModelId) setSelectedModelId('');
       return;
     }
     if (!playgroundModels.some((m) => m.id === selectedModelId)) {
-      const defaultProv = providers.find((p) => p.isDefault && p.hasApiKey !== false);
       const preferred =
-        (defaultProv &&
-          playgroundModels.find(
-            (m) => m.providerId === defaultProv.id && m.modelId === defaultProv.defaultModelId,
-          )) ||
-        playgroundModels.find((m) => {
-          const prov = providers.find((p) => p.id === m.providerId);
-          return prov && prov.hasApiKey !== false;
-        }) ||
+        playgroundModels.find((m) => m.isDefault) ||
+        playgroundModels.find((m) => m.providerId === BUILTIN_PROVIDER_ID) ||
         playgroundModels[0];
       if (preferred) setSelectedModelId(preferred.id);
     }
-  }, [playgroundModels, providers, selectedModelId]);
+  }, [playgroundModels, selectedModelId]);
 
-  const loadProviders = useCallback(async () => {
-    setProvidersLoading(true);
-    setProvidersError(null);
-    try {
-      const data = await listProviders();
-      if (!data || !Array.isArray(data.providers)) {
-        throw new Error(
-          'Unexpected response from /api/providers. Ensure the Python Flask server is running on port 5000.',
-        );
-      }
-      const serverProviders = data.providers;
-      setProviders(serverProviders);
-      setBackendProvidersLoaded(true);
-      const defaultProv = serverProviders.find((p) => p.isDefault);
-      if (defaultProv) {
-        setSettings((prev) => ({
-          ...prev,
-          defaultProviderId: defaultProv.id,
-          defaultModelId: defaultProv.defaultModelId,
-        }));
-      }
-    } catch (err) {
-      setBackendProvidersLoaded(false);
-      setProvidersError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach the Python Flask backend on port 5000.',
-      );
-    } finally {
-      setProvidersLoading(false);
-    }
-  }, []);
-
-  const loadConversations = useCallback(async () => {
-    setConversationsLoading(true);
-    setConversationsError(null);
-    try {
-      const data = await listConversations({ page: 1, pageSize: 100 });
-      if (!data || !Array.isArray(data.conversations)) {
-        throw new Error(
-          'Unexpected response from /api/conversations. Ensure the Python Flask server is running on port 5000.',
-        );
-      }
-      setConversations((prev) => {
-        const prevMessages = new Map(prev.map((c) => [c.id, c.messages]));
-        return data.conversations.map((item) => ({
-          ...item,
-          messages:
-            Array.isArray(item.messages) && item.messages.length > 0
-              ? item.messages
-              : prevMessages.get(item.id) || [],
-        }));
-      });
-    } catch (err) {
-      setConversationsError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load conversation history from the Python Flask backend.',
-      );
-    } finally {
-      setConversationsLoading(false);
-    }
-  }, []);
-
-  const loadFilteredConversations = useCallback(async (params: ConversationListParams) => {
-    lastConvQueryRef.current = params;
-    setTableLoading(true);
-    setTableError(null);
-    try {
-      const data = await listConversations(params);
-      if (!data || !Array.isArray(data.conversations)) {
-        throw new Error(
-          'Unexpected response from /api/conversations. Ensure the Python Flask server is running on port 5000.',
-        );
-      }
-      setTableConversations(data.conversations.map(normalizeConversation));
-      setTablePagination(data.pagination ?? null);
-      if (Array.isArray(data.availableModels)) {
-        setTableAvailableModels(data.availableModels);
-      }
-    } catch (err) {
-      setTableConversations([]);
-      setTablePagination(null);
-      setTableError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load conversations from the Python Flask backend.',
-      );
-    } finally {
-      setTableLoading(false);
-    }
-  }, []);
-
-  const handleConversationQueryChange = useCallback(
-    (params: ConversationListParams) => {
-      void loadFilteredConversations(params);
-    },
-    [loadFilteredConversations],
-  );
-
-  useEffect(() => {
-    if (mode === 'dashboard') {
-      void loadProviders();
-      void loadModels();
-      void loadConversations();
-    }
-  }, [mode, loadProviders, loadModels, loadConversations]);
-
-  const pushToast = useCallback(
-    (title: string, description?: string, tone: ToastNotice['tone'] = 'success') => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, title, description, tone }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
+  const enterDashboard = useCallback(
+    (route: DashboardRoute = 'overview') => {
+      setActiveRoute(route);
+      setMode('dashboard');
+      window.scrollTo({ top: 0 });
     },
     [],
   );
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const enterDashboard = useCallback((route: DashboardRoute = 'overview') => {
-    setActiveRoute(route);
-    setMode('dashboard');
-    window.scrollTo({ top: 0 });
-  }, []);
 
   const handleStartNewChat = useCallback(() => {
     setActiveConversationId(null);
     setFailedChat(null);
     setActiveRoute('playground');
-    setMode('dashboard');
   }, []);
 
-  const handleSelectConversation = useCallback(
-    async (id: string) => {
-      setActiveConversationId(id);
-      setFailedChat(null);
-      try {
-        const data = await getConversation(id);
-        const full = normalizeConversation(data.conversation);
-        setConversations((prev) => {
-          const exists = prev.some((c) => c.id === full.id);
-          return exists ? prev.map((c) => (c.id === full.id ? full : c)) : [full, ...prev];
-        });
-        if (full.providerId && full.modelId) {
-          const matchedId = `${full.providerId}::${full.modelId}`;
-          if (playgroundModels.some((m) => m.id === matchedId)) {
-            setSelectedModelId(matchedId);
-          }
-        }
-      } catch (err) {
-        pushToast(
-          'Could not load conversation',
-          err instanceof Error ? err.message : 'Backend request failed.',
-          'error',
-        );
-      }
-    },
-    [playgroundModels, pushToast],
-  );
+  const handleOpenConversation = useCallback((id: string) => {
+    setActiveConversationId(id);
+    setFailedChat(null);
+    setActiveRoute('playground');
+  }, []);
 
-  const handleOpenConversation = useCallback(
-    (id: string) => {
-      void handleSelectConversation(id);
-      setActiveRoute('playground');
-      setMode('dashboard');
+  const handleSelectConversation = useCallback((id: string) => {
+    setActiveConversationId(id);
+    setFailedChat(null);
+  }, []);
+
+  const handleRenameConversation = useCallback(
+    async (id: string, title: string) => {
+      const clean = title.trim();
+      if (!clean) return;
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title: clean, updatedAt: new Date().toISOString() } : c)),
+      );
+      pushToast('Conversation renamed', `Updated title to "${clean}".`);
     },
-    [handleSelectConversation],
+    [pushToast],
   );
 
   const handleSaveProvider = useCallback(
-    async (payload: ProviderPayload, editingId?: string) => {
-      const { provider: saved } = editingId
-        ? await updateProvider(editingId, payload)
-        : await createProvider(payload);
+    async (payload: ProviderPayload) => {
+      const existing = editingProvider;
+      const nowIso = new Date().toISOString();
+      const rawKey = (payload.apiKey || '').trim();
+      const effectiveKey = payload.clearApiKey
+        ? ''
+        : rawKey && !rawKey.includes('••••')
+          ? rawKey
+          : existing?.apiKey || '';
 
-      setProvidersError(null);
-      setProviders((prev) => {
-        const exists = prev.some((p) => p.id === saved.id);
-        return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev];
+      const providerId = existing ? existing.id : makeId('prov');
+      const nextProvider: AIProvider = {
+        id: providerId,
+        name: payload.name.trim(),
+        type: payload.type,
+        category: existing?.category || (payload.isCustom ? 'Self-Hosted / Private Gateway' : 'BYOK Provider'),
+        apiFormat: payload.apiFormat,
+        baseUrl: payload.baseUrl.trim().replace(/\/$/, ''),
+        apiKey: effectiveKey,
+        hasApiKey: Boolean(effectiveKey),
+        defaultModelId: payload.defaultModelId.trim(),
+        configuredModels: Array.from(
+          new Set([
+            payload.defaultModelId.trim(),
+            ...(payload.configuredModels || existing?.configuredModels || []),
+          ].filter(Boolean)),
+        ),
+        organizationId: payload.organizationId?.trim() || undefined,
+        customHeaders: payload.customHeaders?.trim() || undefined,
+        status: existing?.status || (effectiveKey ? 'not_configured' : 'not_configured'),
+        lastTested: existing?.lastTested || 'Not tested',
+        lastUsed: existing?.lastUsed || 'Never',
+        latencyLabel: existing?.latencyLabel || '—',
+        monthlyRequests: existing?.monthlyRequests || 0,
+        isCustom: payload.isCustom ?? payload.type === 'custom-openai',
+        isDefault: Boolean(payload.isDefault ?? existing?.isDefault),
+        notes: payload.notes?.trim() || undefined,
+      };
+
+      setUserProviders((prev) => {
+        const cleared = nextProvider.isDefault
+          ? prev.map((p) => ({ ...p, isDefault: false }))
+          : prev;
+        if (existing) {
+          return cleared.map((p) => (p.id === providerId ? nextProvider : p));
+        }
+        return [nextProvider, ...cleared];
       });
-      void loadModels();
 
-      pushToast(
-        editingId ? 'Provider updated' : 'Provider saved',
-        `${saved.name} (${saved.defaultModelId}) was saved with encrypted credentials.`,
-      );
+      setProviderModalOpen(false);
       setEditingProvider(null);
-    },
-    [loadModels, pushToast],
-  );
-
-  const handleRetestProvider = useCallback(
-    async (provider: AIProvider) => {
-      const previousStatus = provider.status;
-      setProviders((prev) =>
-        prev.map((p) => (p.id === provider.id ? { ...p, status: 'testing' } : p)),
+      pushToast(
+        existing ? 'Provider updated' : 'Provider added',
+        `Saved in browser sessionStorage for this tab (${nowIso.slice(11, 16)}).`,
       );
-      try {
-        const result = await testProviderConnection({ providerId: provider.id });
-        setProvidersError(null);
-        if (result.provider) {
-          setProviders((prev) =>
-            prev.map((p) => (p.id === provider.id ? result.provider! : p)),
-          );
-          void loadModels();
-        } else {
-          setProviders((prev) =>
+
+      if (settings.autoTestOnSave && nextProvider.apiKey) {
+        try {
+          const result = await testProviderConnection({
+            provider: toStatelessProviderConfig(nextProvider),
+            modelId: nextProvider.defaultModelId,
+          });
+          setUserProviders((prev) =>
             prev.map((p) =>
-              p.id === provider.id
+              p.id === providerId
                 ? {
                     ...p,
                     status: result.connected ? 'connected' : 'failed',
@@ -437,413 +462,664 @@ export default function App() {
                 : p,
             ),
           );
+          recordUsageEvent({
+            providerId,
+            providerName: nextProvider.name,
+            modelId: nextProvider.defaultModelId,
+            requestType: 'test',
+            status: result.connected ? 'success' : 'error',
+            latencyMs: result.latencyMs,
+            inputTokens: null,
+            outputTokens: null,
+            totalTokens: null,
+          });
+          pushToast(
+            result.connected ? 'Connection verified' : 'Connection test failed',
+            result.message,
+            result.connected ? 'success' : 'error',
+          );
+        } catch (err) {
+          pushToast(
+            'Connection test failed',
+            err instanceof Error ? err.message : 'Unable to verify provider endpoint.',
+            'error',
+          );
         }
+      }
+    },
+    [editingProvider, pushToast, recordUsageEvent, settings.autoTestOnSave],
+  );
+
+  const handleRetestProvider = useCallback(
+    async (provider: AIProvider) => {
+      if (provider.id === BUILTIN_PROVIDER_ID) {
+        await refreshPublicConfig();
+        pushToast('Built-in Free AI status refreshed', 'Managed via server environment variables.');
+        return;
+      }
+      if (!provider.apiKey) {
+        pushToast('API key required', `Add an API key to ${provider.name} before testing.`, 'error');
+        return;
+      }
+      setUserProviders((prev) =>
+        prev.map((p) => (p.id === provider.id ? { ...p, status: 'testing' } : p)),
+      );
+      try {
+        const result = await testProviderConnection({
+          provider: toStatelessProviderConfig(provider),
+          modelId: provider.defaultModelId,
+        });
+        setUserProviders((prev) =>
+          prev.map((p) =>
+            p.id === provider.id
+              ? {
+                  ...p,
+                  status: result.connected ? 'connected' : 'failed',
+                  lastTested: result.checkedAt,
+                  latencyLabel: result.latencyLabel,
+                }
+              : p,
+          ),
+        );
+        recordUsageEvent({
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId: provider.defaultModelId,
+          requestType: 'test',
+          status: result.connected ? 'success' : 'error',
+          latencyMs: result.latencyMs,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+        });
         pushToast(
-          result.connected ? 'Connection verified' : 'Connection check failed',
+          result.connected ? 'Connection verified' : 'Connection test failed',
           result.message,
           result.connected ? 'success' : 'error',
         );
       } catch (err) {
-        setProviders((prev) =>
-          prev.map((p) => (p.id === provider.id ? { ...p, status: previousStatus } : p)),
+        setUserProviders((prev) =>
+          prev.map((p) => (p.id === provider.id ? { ...p, status: 'failed' } : p)),
         );
         pushToast(
           'Connection test failed',
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach the backend to verify this provider.',
+          err instanceof Error ? err.message : 'Unable to reach provider endpoint.',
           'error',
         );
       }
     },
-    [loadModels, pushToast],
+    [pushToast, recordUsageEvent, refreshPublicConfig],
   );
 
   const handleSetDefaultProvider = useCallback(
-    async (provider: AIProvider) => {
-      try {
-        const { provider: updated } = await setDefaultProvider(provider.id);
-        setProvidersError(null);
-        setProviders((prev) =>
-          prev.map((p) => (p.id === updated.id ? updated : { ...p, isDefault: false })),
-        );
-        setSettings((prev) => ({
-          ...prev,
-          defaultProviderId: updated.id,
-          defaultModelId: updated.defaultModelId,
-        }));
-        pushToast(
-          'Default provider updated',
-          `${updated.name} is now the default workspace provider.`,
-        );
-      } catch (err) {
-        pushToast(
-          'Failed to update default provider',
-          err instanceof Error ? err.message : 'Backend request failed.',
-          'error',
+    (provider: AIProvider) => {
+      if (provider.id === BUILTIN_PROVIDER_ID) {
+        setUserProviders((prev) => prev.map((p) => ({ ...p, isDefault: false })));
+      } else {
+        setUserProviders((prev) =>
+          prev.map((p) => ({ ...p, isDefault: p.id === provider.id })),
         );
       }
-    },
-    [pushToast],
-  );
-
-  const handleConfirmDelete = useCallback(async () => {
-    if (!pendingDelete) return;
-    if (pendingDelete.kind === 'provider') {
-      const target = pendingDelete.item;
-      setPendingDelete(null);
-      try {
-        await deleteProvider(target.id);
-        setProvidersError(null);
-        setProviders((prev) => prev.filter((p) => p.id !== target.id));
-        setModels((prev) => prev.filter((m) => m.providerId !== target.id));
-        if (inspectedProviderId === target.id) setInspectedProviderId(null);
-        pushToast('Provider removed', `${target.name} has been removed from the backend.`, 'info');
-        void loadProviders();
-      } catch (err) {
-        pushToast(
-          'Could not remove provider',
-          err instanceof Error ? err.message : 'Backend delete request failed.',
-          'error',
-        );
-      }
-      return;
-    }
-    if (pendingDelete.kind === 'model') {
-      const target = pendingDelete.item;
-      setPendingDelete(null);
-      try {
-        await deleteModel(target.id);
-        setModels((prev) => prev.filter((m) => m.id !== target.id));
-        void loadProviders();
-        pushToast('Model removed', `${target.name} (${target.modelId}) was removed.`, 'info');
-      } catch (err) {
-        pushToast(
-          'Could not remove model',
-          err instanceof Error ? err.message : 'Backend delete request failed.',
-          'error',
-        );
-      }
-      return;
-    }
-    if (pendingDelete.kind === 'conversation') {
-      const target = pendingDelete.item;
-      setPendingDelete(null);
-      try {
-        await deleteConversation(target.id);
-        setConversations((prev) => prev.filter((c) => c.id !== target.id));
-        setTableConversations((prev) => prev.filter((c) => c.id !== target.id));
-        if (activeConversationId === target.id) setActiveConversationId(null);
-        void loadFilteredConversations(lastConvQueryRef.current);
-        pushToast('Conversation deleted', `"${target.title}" was removed.`, 'info');
-      } catch (err) {
-        pushToast(
-          'Could not delete conversation',
-          err instanceof Error ? err.message : 'Backend delete request failed.',
-          'error',
-        );
-      }
-      return;
-    }
-    if (pendingDelete.kind === 'knowledge') {
-      const target = pendingDelete.item;
-      setKnowledgeEntries((prev) => prev.filter((k) => k.id !== target.id));
-      pushToast('Knowledge entry deleted', `"${target.title}" was removed.`, 'info');
-    }
-    setPendingDelete(null);
-  }, [
-    pendingDelete,
-    inspectedProviderId,
-    activeConversationId,
-    pushToast,
-    loadProviders,
-    loadFilteredConversations,
-  ]);
-
-  const applyServerConversation = useCallback((rawConv: Conversation) => {
-    const updated = normalizeConversation(rawConv);
-    setConversations((prev) => {
-      const filtered = prev.filter((c) => c.id !== updated.id);
-      return [updated, ...filtered];
-    });
-    setActiveConversationId(updated.id);
-  }, []);
-
-  const runChatRequest = useCallback(
-    async (params: {
-      conversationId: string | null;
-      providerId: string;
-      modelId: string;
-      message?: string;
-      isRegenerate: boolean;
-    }) => {
-      if (isGenerating) return;
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-
-      setIsGenerating(true);
-      setStreamingDraft('');
-      setStreamingMeta(null);
-      setFailedChat(null);
-      setPendingUserPrompt(params.isRegenerate ? null : params.message || null);
-
-      const endpoint = params.isRegenerate ? '/api/chat/regenerate' : '/api/chat/send';
-      const requestBody = {
-        conversationId: params.conversationId,
-        providerId: params.providerId,
-        modelId: params.modelId,
-        message: params.isRegenerate ? undefined : params.message,
-        temperature: settings.temperature,
-      };
-
-      try {
-        if (settings.streamResponses) {
-          let receivedConversation: Conversation | null = null;
-          await streamChatMessage(
-            endpoint,
-            requestBody,
-            {
-              onMeta: (meta) => setStreamingMeta(meta),
-              onDelta: (chunk) => setStreamingDraft((prev) => prev + chunk),
-              onDone: (payload) => {
-                receivedConversation = payload.conversation;
-                applyServerConversation(payload.conversation);
-              },
-            },
-            controller.signal,
-          );
-          if (receivedConversation && params.isRegenerate) {
-            pushToast('Response regenerated', `Updated via ${params.modelId}.`, 'info');
-          }
-        } else {
-          const result = params.isRegenerate
-            ? await regenerateChatMessage(requestBody, controller.signal)
-            : await sendChatMessage(requestBody, controller.signal);
-          applyServerConversation(result.conversation);
-          if (params.isRegenerate) {
-            pushToast('Response regenerated', `Updated via ${result.modelName}.`, 'info');
-          }
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          pushToast('Generation cancelled', 'Partial output was not saved.', 'info');
-          return;
-        }
-        const message =
-          err instanceof Error ? err.message : 'Unable to complete the AI provider request.';
-        setFailedChat({
-          message,
-          retryLabel: params.isRegenerate ? 'Retry Regenerate' : 'Retry',
-          payload: params,
-        });
-        pushToast('AI request failed', message, 'error');
-      } finally {
-        abortControllerRef.current = null;
-        setIsGenerating(false);
-        setStreamingDraft('');
-        setStreamingMeta(null);
-        setPendingUserPrompt(null);
-      }
-    },
-    [
-      applyServerConversation,
-      isGenerating,
-      pushToast,
-      settings.streamResponses,
-      settings.temperature,
-    ],
-  );
-
-  const handleSendMessage = useCallback(
-    (content: string, _attachments: string[]) => {
-      if (isGenerating) return;
-      const model =
-        playgroundModels.find((m) => m.id === selectedModelId) || playgroundModels[0];
-      if (!model) {
-        const msg =
-          providersError ||
-          'No configured AI provider model is available. Add a provider with an API key first.';
-        setFailedChat({
-          message: msg,
-          retryLabel: 'Retry',
-          payload: {
-            conversationId: activeConversationId,
-            providerId: '',
-            modelId: '',
-            message: content,
-            isRegenerate: false,
-          },
-        });
-        pushToast('Cannot send message', msg, 'error');
-        return;
-      }
-      void runChatRequest({
-        conversationId: activeConversationId,
-        providerId: model.providerId,
-        modelId: model.modelId,
-        message: content,
-        isRegenerate: false,
-      });
-    },
-    [activeConversationId, isGenerating, playgroundModels, providersError, pushToast, runChatRequest, selectedModelId],
-  );
-
-  const handleCancelGeneration = useCallback(() => {
-    abortControllerRef.current?.abort();
-  }, []);
-
-  const handleRetryFailed = useCallback(() => {
-    if (!failedChat || isGenerating) return;
-    const { payload } = failedChat;
-    if (!payload.providerId || !payload.modelId) {
-      const model =
-        playgroundModels.find((m) => m.id === selectedModelId) || playgroundModels[0];
-      if (!model) return;
-      void runChatRequest({
-        ...payload,
-        providerId: model.providerId,
-        modelId: model.modelId,
-      });
-      return;
-    }
-    void runChatRequest(payload);
-  }, [failedChat, isGenerating, playgroundModels, runChatRequest, selectedModelId]);
-
-  const handleRegenerateLast = useCallback(() => {
-    if (!activeConversationId || isGenerating) return;
-    const model =
-      playgroundModels.find((m) => m.id === selectedModelId) || playgroundModels[0];
-    if (!model) return;
-    void runChatRequest({
-      conversationId: activeConversationId,
-      providerId: model.providerId,
-      modelId: model.modelId,
-      isRegenerate: true,
-    });
-  }, [activeConversationId, isGenerating, playgroundModels, runChatRequest, selectedModelId]);
-
-  const handleRenameConversation = useCallback(
-    async (id: string, title: string) => {
-      try {
-        const { conversation: updated } = await renameConversation(id, title);
-        setConversations((prev) =>
-          prev.map((c) => (c.id === updated.id ? { ...c, ...updated, messages: c.messages } : c)),
-        );
-        setTableConversations((prev) =>
-          prev.map((c) => (c.id === updated.id ? { ...c, ...updated, messages: c.messages } : c)),
-        );
-        pushToast('Conversation renamed', `Updated title to "${updated.title}".`, 'info');
-      } catch (err) {
-        pushToast(
-          'Could not rename conversation',
-          err instanceof Error ? err.message : 'Backend request failed.',
-          'error',
-        );
-      }
-    },
-    [pushToast],
-  );
-
-  const handleSaveKnowledge = useCallback(
-    (entry: KnowledgeEntry) => {
-      setKnowledgeEntries((prev) => {
-        const exists = prev.some((e) => e.id === entry.id);
-        return exists ? prev.map((e) => (e.id === entry.id ? entry : e)) : [entry, ...prev];
-      });
-      pushToast('Knowledge base updated', `"${entry.title}" has been saved.`);
+      setSettings((prev) => ({
+        ...prev,
+        defaultProviderId: provider.id,
+        defaultModelId: provider.defaultModelId,
+      }));
+      setSelectedModelId(`${provider.id}::${provider.defaultModelId}`);
+      pushToast('Default provider updated', `${provider.name} is now your session default.`);
     },
     [pushToast],
   );
 
   const handleSaveModel = useCallback(
     async (payload: ModelWritePayload, editingId?: string) => {
-      const { model: saved } = editingId
-        ? await updateModel(editingId, payload)
-        : await createModel(payload);
-      setModelsError(null);
-      setModels((prev) => {
-        const exists = prev.some((m) => m.id === saved.id);
-        return exists ? prev.map((m) => (m.id === saved.id ? saved : m)) : [saved, ...prev];
-      });
-      void loadProviders();
-      pushToast(
-        editingId ? 'Model updated' : 'Model registered',
-        `${saved.name} (${saved.modelId}) saved. Catalog access remains ${saved.accessStatus || 'unverified'} until verified.`,
+      const targetProviderId = payload.providerId || editingModel?.providerId || '';
+      const targetModelId = (payload.modelId || editingModel?.modelId || '').trim();
+      const targetName = (payload.name || targetModelId || editingModel?.name || '').trim();
+      const targetProvider = providers.find((p) => p.id === targetProviderId);
+      const id = editingId || editingModel?.id || makeId('mod');
+      const nextModel: AIModel = {
+        id,
+        name: targetName,
+        modelId: targetModelId,
+        providerId: targetProviderId,
+        providerName: targetProvider?.name || editingModel?.providerName || 'Custom Provider',
+        category: payload.category || editingModel?.category || 'Custom Models',
+        contextWindow: payload.contextWindowTokens
+          ? `${payload.contextWindowTokens.toLocaleString()} tokens`
+          : editingModel?.contextWindow || 'Unverified',
+        contextWindowTokens: payload.contextWindowTokens ?? editingModel?.contextWindowTokens ?? null,
+        capabilities: payload.capabilities || editingModel?.capabilities || [],
+        inputPricePer1M: payload.inputPricePer1M ?? editingModel?.inputPricePer1M ?? null,
+        outputPricePer1M: payload.outputPricePer1M ?? editingModel?.outputPricePer1M ?? null,
+        catalogStatus: 'manual',
+        accessStatus: editingModel?.accessStatus || 'unverified',
+        source: 'manual',
+        availability: payload.availability || editingModel?.availability || 'Limited',
+        description: payload.description || editingModel?.description || 'Added in browser session.',
+        speedTier: payload.speedTier || editingModel?.speedTier || 'Fast',
+        isDefault: Boolean(payload.isDefault),
+      };
+      setCustomModels((prev) =>
+        editingId || editingModel
+          ? prev.map((m) => (m.id === id ? nextModel : m))
+          : [nextModel, ...prev],
       );
+      if (targetProvider && targetProvider.id !== BUILTIN_PROVIDER_ID) {
+        setUserProviders((prev) =>
+          prev.map((p) =>
+            p.id === targetProvider.id
+              ? {
+                  ...p,
+                  configuredModels: Array.from(
+                    new Set([...p.configuredModels, nextModel.modelId]),
+                  ),
+                }
+              : p,
+          ),
+        );
+      }
+      setModelModalOpen(false);
       setEditingModel(null);
+      pushToast(editingModel ? 'Model updated' : 'Model registered', `${nextModel.name} saved in session.`);
     },
-    [loadProviders, pushToast],
+    [editingModel, providers, pushToast],
   );
 
   const handleSyncModels = useCallback(
     async (providerId?: string) => {
       if (modelsSyncing) return;
+      const targets = userProviders.filter((p) =>
+        providerId ? p.id === providerId : Boolean(p.apiKey),
+      );
+      if (targets.length === 0) {
+        pushToast(
+          'No BYOK providers to discover',
+          'Add a provider with an API key first to discover models.',
+          'info',
+        );
+        return;
+      }
       setModelsSyncing(true);
+      let addedCount = 0;
       try {
-        const result = await syncModels(providerId);
-        await Promise.all([loadModels(), loadProviders()]);
-        const unsupported = result.results.filter((r) => !r.supported);
-        const failed = result.results.filter((r) => r.supported && !r.ok);
-        if (result.results.length === 0) {
-          pushToast('No providers to sync', 'Add a provider before syncing models.', 'info');
-        } else if (failed.length === result.results.length) {
-          pushToast(
-            'Model sync failed',
-            failed.map((r) => `${r.providerName}: ${r.message}`).join(' • '),
-            'error',
-          );
-        } else if (unsupported.length > 0 || failed.length > 0) {
-          const notes = [
-            `Added ${result.summary.totalAdded}, updated ${result.summary.totalUpdated}.`,
-            unsupported.length > 0
-              ? `Discovery unsupported: ${unsupported.map((r) => r.providerName).join(', ')}.`
-              : '',
-            failed.length > 0 ? `Failed: ${failed.map((r) => r.providerName).join(', ')}.` : '',
-          ]
-            .filter(Boolean)
-            .join(' ');
-          pushToast('Model sync completed with notes', notes, 'info');
-        } else {
-          pushToast(
-            'Models synced',
-            `Checked ${result.summary.providersChecked} provider(s): ${result.summary.totalAdded} added, ${result.summary.totalUpdated} updated. Access stays unverified until tested.`,
-          );
+        for (const prov of targets) {
+          const outcome = await discoverProviderModels(toStatelessProviderConfig(prov));
+          recordUsageEvent({
+            providerId: prov.id,
+            providerName: prov.name,
+            modelId: prov.defaultModelId,
+            requestType: 'discover',
+            status: outcome.ok ? 'success' : 'error',
+            latencyMs: null,
+            inputTokens: null,
+            outputTokens: null,
+            totalTokens: null,
+          });
+          if (outcome.ok && outcome.models.length > 0) {
+            setCustomModels((prev) => {
+              const existingIds = new Set(prev.map((m) => `${m.providerId}::${m.modelId}`));
+              const additions: AIModel[] = [];
+              for (const dm of outcome.models) {
+                const key = `${prov.id}::${dm.modelId}`;
+                if (existingIds.has(key)) continue;
+                addedCount += 1;
+                additions.push({
+                  id: makeId('mod'),
+                  name: dm.name || dm.modelId,
+                  modelId: dm.modelId,
+                  providerId: prov.id,
+                  providerName: prov.name,
+                  category: 'General Purpose',
+                  contextWindow: dm.contextWindowTokens
+                    ? `${dm.contextWindowTokens.toLocaleString()} tokens`
+                    : 'Unverified',
+                  contextWindowTokens: dm.contextWindowTokens,
+                  capabilities: dm.capabilities,
+                  inputPricePer1M: dm.inputPricePer1M,
+                  outputPricePer1M: dm.outputPricePer1M,
+                  catalogStatus: 'discovered',
+                  accessStatus: 'unverified',
+                  source: 'api-discovery',
+                  availability: 'Limited',
+                  description: dm.description || `Discovered from ${prov.name}.`,
+                  speedTier: 'Fast',
+                });
+              }
+              return [...additions, ...prev];
+            });
+          }
         }
+        pushToast(
+          'Model discovery complete',
+          `Added ${addedCount} model(s) to this browser session. Access remains unverified until tested.`,
+        );
       } catch (err) {
         pushToast(
-          'Model sync failed',
-          err instanceof Error ? err.message : 'Unable to sync models from the backend.',
+          'Model discovery failed',
+          err instanceof Error ? err.message : 'Unable to discover models.',
           'error',
         );
       } finally {
         setModelsSyncing(false);
       }
     },
-    [loadModels, loadProviders, modelsSyncing, pushToast],
+    [modelsSyncing, pushToast, recordUsageEvent, userProviders],
   );
 
   const handleSetDefaultModel = useCallback(
-    async (model: AIModel) => {
-      try {
-        const { model: updated } = await updateModel(model.id, { isDefault: true });
-        setSettings((prev) => ({
-          ...prev,
-          defaultProviderId: updated.providerId,
-          defaultModelId: updated.modelId,
-        }));
-        setSelectedModelId(`${updated.providerId}::${updated.modelId}`);
-        await Promise.all([loadModels(), loadProviders()]);
-        pushToast('Default model updated', `${updated.name} is now your workspace default.`);
-      } catch (err) {
-        pushToast(
-          'Could not set default model',
-          err instanceof Error ? err.message : 'Backend request failed.',
-          'error',
+    (model: AIModel) => {
+      setSettings((prev) => ({
+        ...prev,
+        defaultProviderId: model.providerId,
+        defaultModelId: model.modelId,
+      }));
+      setSelectedModelId(`${model.providerId}::${model.modelId}`);
+      pushToast('Default model updated', `${model.name} is now your session default.`);
+    },
+    [pushToast],
+  );
+
+  const handleSaveKnowledge = useCallback(
+    (entry: Omit<KnowledgeEntry, 'id' | 'updatedAt'> & { id?: string }) => {
+      const updatedAt = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+      });
+      if (entry.id) {
+        setKnowledgeEntries((prev) =>
+          prev.map((item) => (item.id === entry.id ? { ...item, ...entry, updatedAt } : item)),
         );
+        pushToast('Knowledge entry updated', 'Saved in browser sessionStorage.');
+      } else {
+        setKnowledgeEntries((prev) => [
+          { ...entry, id: makeId('kb'), updatedAt },
+          ...prev,
+        ]);
+        pushToast('Knowledge entry added', 'Indexed locally in browser session.');
       }
     },
-    [loadModels, loadProviders, pushToast],
+    [pushToast],
   );
+
+  const handleConfirmDelete = useCallback(() => {
+    if (!pendingDelete) return;
+    if (pendingDelete.kind === 'provider') {
+      const targetId = pendingDelete.item.id;
+      setUserProviders((prev) => prev.filter((p) => p.id !== targetId));
+      setCustomModels((prev) => prev.filter((m) => m.providerId !== targetId));
+      if (inspectedProviderId === targetId) setInspectedProviderId(null);
+      pushToast('Provider removed', `${pendingDelete.item.name} removed from this session.`);
+    } else if (pendingDelete.kind === 'model') {
+      setCustomModels((prev) => prev.filter((m) => m.id !== pendingDelete.item.id));
+      pushToast('Model removed', `${pendingDelete.item.name} removed from this session.`);
+    } else if (pendingDelete.kind === 'conversation') {
+      const targetId = pendingDelete.item.id;
+      setConversations((prev) => prev.filter((c) => c.id !== targetId));
+      if (activeConversationId === targetId) setActiveConversationId(null);
+      pushToast('Conversation deleted', 'Removed from browser session history.');
+    } else if (pendingDelete.kind === 'knowledge') {
+      setKnowledgeEntries((prev) => prev.filter((k) => k.id !== pendingDelete.item.id));
+      pushToast('Knowledge entry deleted', 'Removed from temporary session Knowledge Base.');
+    }
+    setPendingDelete(null);
+  }, [activeConversationId, inspectedProviderId, pendingDelete, pushToast]);
+
+  const handleResetSession = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const fresh = resetSessionState();
+    setUserProviders(fresh.providers);
+    setCustomModels(fresh.models);
+    setConversations(fresh.conversations);
+    setActiveConversationId(fresh.activeConversationId);
+    setKnowledgeEntries(fresh.knowledgeEntries);
+    setSettings({ ...DEFAULT_SETTINGS });
+    setUsageEvents([]);
+    setSelectedModelId('');
+    setFailedChat(null);
+    pushToast('Session reset', 'All temporary browser session data has been cleared.');
+  }, [pushToast]);
+
+  const handleCancelGeneration = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsGenerating(false);
+    setStreamingDraft('');
+    setStreamingMeta(null);
+    setPendingUserPrompt(null);
+  }, []);
+
+  const executeChat = useCallback(
+    async (opts: {
+      conversationId: string | null;
+      providerId: string;
+      modelId: string;
+      message?: string;
+      isRegenerate: boolean;
+    }) => {
+      const provider = providers.find((p) => p.id === opts.providerId);
+      if (!provider) {
+        pushToast('Provider unavailable', 'Select a configured AI provider first.', 'error');
+        return;
+      }
+
+      const useBuiltIn = provider.id === BUILTIN_PROVIDER_ID;
+      if (!useBuiltIn && !provider.apiKey) {
+        pushToast('API key required', `Add an API key to ${provider.name} to chat.`, 'error');
+        return;
+      }
+
+      const existingConv = opts.conversationId
+        ? conversations.find((c) => c.id === opts.conversationId) || null
+        : null;
+      const historyMsgs = (existingConv?.messages || []).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      let kbContext = '';
+      if (settings.includeKnowledgeContext && knowledgeChunks.length > 0) {
+        const queryText =
+          opts.message ||
+          [...(existingConv?.messages || [])]
+            .reverse()
+            .find((m) => m.role === 'user')?.content ||
+          '';
+        const matched = retrieveRelevantChunks(queryText, knowledgeChunks, 4);
+        kbContext = formatKnowledgeContextForPrompt(matched);
+      }
+
+      const maxTokensMap = { Concise: 600, Balanced: 1400, Detailed: 2800 };
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setIsGenerating(true);
+      setStreamingDraft('');
+      setStreamingMeta(null);
+      setFailedChat(null);
+      setPendingUserPrompt(opts.isRegenerate ? null : opts.message || null);
+
+      const requestPayload = {
+        useBuiltInFreeAI: useBuiltIn,
+        provider: useBuiltIn ? undefined : toStatelessProviderConfig(provider),
+        modelId: opts.modelId,
+        message: opts.isRegenerate ? undefined : opts.message,
+        messages: historyMsgs,
+        knowledgeContext: kbContext || undefined,
+        temperature: settings.temperature,
+        maxTokens: maxTokensMap[settings.responseLength],
+        regenerate: opts.isRegenerate,
+        requestId: makeId('req'),
+      };
+
+      const applyCompletedMessage = (res: {
+        content: string;
+        usage: ChatMessage['usage'];
+        latencyMs: number | null;
+      }) => {
+        const nowTime = nowTimeLabel();
+        const nowIso = new Date().toISOString();
+        const assistantMsg: ChatMessage = {
+          id: makeId('msg'),
+          role: 'assistant',
+          content: res.content,
+          timestamp: nowTime,
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId: opts.modelId,
+          modelName: opts.modelId,
+          usage: res.usage,
+          latencyMs: res.latencyMs,
+          status: 'completed',
+        };
+
+        if (existingConv) {
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== existingConv.id) return c;
+              const baseMessages = opts.isRegenerate
+                ? c.messages.slice(0, c.messages[c.messages.length - 1]?.role === 'assistant' ? -1 : undefined)
+                : [
+                    ...c.messages,
+                    {
+                      id: makeId('msg'),
+                      role: 'user' as const,
+                      content: opts.message || '',
+                      timestamp: nowTime,
+                      providerId: provider.id,
+                      providerName: provider.name,
+                      modelId: opts.modelId,
+                      modelName: opts.modelId,
+                      status: 'completed',
+                    },
+                  ];
+              const nextMessages = [...baseMessages, assistantMsg];
+              return {
+                ...c,
+                providerId: provider.id,
+                providerName: provider.name,
+                modelId: opts.modelId,
+                modelName: opts.modelId,
+                updatedAt: nowIso,
+                messageCount: nextMessages.length,
+                preview: res.content.replace(/\s+/g, ' ').slice(0, 140),
+                messages: nextMessages,
+              };
+            }),
+          );
+          setActiveConversationId(existingConv.id);
+        } else {
+          const newConvId = makeId('conv');
+          const userMsg: ChatMessage = {
+            id: makeId('msg'),
+            role: 'user',
+            content: opts.message || '',
+            timestamp: nowTime,
+            providerId: provider.id,
+            providerName: provider.name,
+            modelId: opts.modelId,
+            modelName: opts.modelId,
+            status: 'completed',
+          };
+          const newConv: Conversation = {
+            id: newConvId,
+            title: makeTitleFromPrompt(opts.message || 'New Conversation'),
+            providerId: provider.id,
+            providerName: provider.name,
+            modelId: opts.modelId,
+            modelName: opts.modelId,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            messageCount: 2,
+            preview: res.content.replace(/\s+/g, ' ').slice(0, 140),
+            messages: [userMsg, assistantMsg],
+          };
+          setConversations((prev) => [newConv, ...prev]);
+          setActiveConversationId(newConvId);
+        }
+
+        if (!useBuiltIn) {
+          setUserProviders((prev) =>
+            prev.map((p) =>
+              p.id === provider.id
+                ? {
+                    ...p,
+                    lastUsed: nowIso,
+                    monthlyRequests: p.monthlyRequests + 1,
+                    latencyLabel: res.latencyMs !== null ? `${res.latencyMs} ms` : p.latencyLabel,
+                  }
+                : p,
+            ),
+          );
+        }
+
+        recordUsageEvent({
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId: opts.modelId,
+          requestType: 'chat',
+          status: 'success',
+          latencyMs: res.latencyMs,
+          inputTokens: res.usage?.inputTokens ?? null,
+          outputTokens: res.usage?.outputTokens ?? null,
+          totalTokens: res.usage?.totalTokens ?? null,
+        });
+      };
+
+      try {
+        if (settings.streamResponses) {
+          let streamedContent = '';
+          await streamChatMessage(
+            opts.isRegenerate ? '/api/chat/regenerate' : '/api/chat/stream',
+            requestPayload,
+            {
+              onMeta: (meta) => setStreamingMeta(meta),
+              onDelta: (text) => {
+                streamedContent += text;
+                setStreamingDraft(streamedContent);
+              },
+              onDone: (done) => {
+                applyCompletedMessage({
+                  content: done.content || streamedContent,
+                  usage: done.usage,
+                  latencyMs: done.latencyMs,
+                });
+              },
+            },
+            controller.signal,
+          );
+        } else {
+          const res = opts.isRegenerate
+            ? await regenerateChatMessage(requestPayload, controller.signal)
+            : await sendChatMessage(requestPayload, controller.signal);
+          applyCompletedMessage(res);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        const message = err instanceof Error ? err.message : 'Chat request failed.';
+        recordUsageEvent({
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId: opts.modelId,
+          requestType: 'chat',
+          status: 'error',
+          latencyMs: null,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+        });
+        setFailedChat({
+          message,
+          retryLabel: opts.isRegenerate ? 'Retry regeneration' : 'Retry message',
+          payload: opts,
+        });
+        pushToast('Chat error', message, 'error');
+      } finally {
+        setIsGenerating(false);
+        setStreamingDraft('');
+        setStreamingMeta(null);
+        setPendingUserPrompt(null);
+        abortControllerRef.current = null;
+      }
+    },
+    [
+      conversations,
+      knowledgeChunks,
+      providers,
+      pushToast,
+      recordUsageEvent,
+      settings.includeKnowledgeContext,
+      settings.responseLength,
+      settings.streamResponses,
+      settings.temperature,
+    ],
+  );
+
+  const handleSendMessage = useCallback(
+    (content: string) => {
+      const [provId, modId] = selectedModelId.split('::');
+      if (!provId || !modId) {
+        pushToast(
+          'No AI model selected',
+          'Configure a BYOK provider or enable the built-in Free AI environment variable.',
+          'error',
+        );
+        return;
+      }
+      void executeChat({
+        conversationId: activeConversationId,
+        providerId: provId,
+        modelId: modId,
+        message: content,
+        isRegenerate: false,
+      });
+    },
+    [activeConversationId, executeChat, pushToast, selectedModelId],
+  );
+
+  const handleRegenerateLast = useCallback(() => {
+    if (!activeConversationId) return;
+    const [provId, modId] = selectedModelId.split('::');
+    if (!provId || !modId) return;
+    void executeChat({
+      conversationId: activeConversationId,
+      providerId: provId,
+      modelId: modId,
+      isRegenerate: true,
+    });
+  }, [activeConversationId, executeChat, selectedModelId]);
+
+  const handleRetryFailed = useCallback(() => {
+    if (!failedChat) return;
+    void executeChat(failedChat.payload);
+  }, [executeChat, failedChat]);
+
+  // Client-side Conversations filtering & pagination
+  const { tableConversations, tablePagination, tableAvailableModels } = useMemo(() => {
+    const distinctModels = Array.from(
+      new Set(conversations.map((c) => c.modelId).filter(Boolean)),
+    ).sort();
+    let filtered = [...conversations];
+    const q = (convQuery.q || '').trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(
+        (c) =>
+          c.title.toLowerCase().includes(q) ||
+          c.preview.toLowerCase().includes(q) ||
+          c.providerName.toLowerCase().includes(q) ||
+          c.modelName.toLowerCase().includes(q) ||
+          c.messages.some((m) => m.content.toLowerCase().includes(q)),
+      );
+    }
+    if (convQuery.providerId && convQuery.providerId !== 'all') {
+      filtered = filtered.filter((c) => c.providerId === convQuery.providerId);
+    }
+    if (convQuery.modelId && convQuery.modelId !== 'all') {
+      filtered = filtered.filter((c) => c.modelId === convQuery.modelId);
+    }
+    filtered.sort((a, b) => {
+      const ta = new Date(a.updatedAt).getTime() || 0;
+      const tb = new Date(b.updatedAt).getTime() || 0;
+      return convQuery.sort === 'oldest' ? ta - tb : tb - ta;
+    });
+    const pageSize = convQuery.pageSize || 20;
+    const page = convQuery.page || 1;
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const start = (page - 1) * pageSize;
+    return {
+      tableConversations: filtered.slice(start, start + pageSize),
+      tablePagination: { page, pageSize, total, totalPages } as PaginationMeta,
+      tableAvailableModels: distinctModels,
+    };
+  }, [conversations, convQuery]);
 
   const inspectedProvider = inspectedProviderId
     ? providers.find((p) => p.id === inspectedProviderId) || null
@@ -892,7 +1168,7 @@ export default function App() {
             <PlaygroundView
               conversations={conversations}
               activeConversationId={activeConversationId}
-              onSelectConversation={(id) => void handleSelectConversation(id)}
+              onSelectConversation={handleSelectConversation}
               onNewConversation={() => {
                 setActiveConversationId(null);
                 setFailedChat(null);
@@ -902,7 +1178,7 @@ export default function App() {
                 setPendingDelete({ kind: 'conversation', item: conv })
               }
               models={playgroundModels}
-              providers={backendProvidersLoaded ? providers : []}
+              providers={providers}
               selectedModelId={selectedModelId}
               onSelectModel={setSelectedModelId}
               onSendMessage={handleSendMessage}
@@ -912,12 +1188,9 @@ export default function App() {
               streamingDraft={streamingDraft}
               streamingMeta={streamingMeta}
               pendingUserPrompt={pendingUserPrompt}
-              conversationsLoading={conversationsLoading}
-              backendError={providersError || conversationsError}
-              onRetryLoad={() => {
-                void loadProviders();
-                void loadConversations();
-              }}
+              conversationsLoading={false}
+              backendError={apiError}
+              onRetryLoad={() => void refreshPublicConfig()}
               failedChat={
                 failedChat
                   ? { message: failedChat.message, retryLabel: failedChat.retryLabel }
@@ -932,35 +1205,44 @@ export default function App() {
           {activeRoute === 'providers' && (
             <ProvidersView
               providers={providers}
-              isLoading={providersLoading}
-              backendError={providersError}
-              onRetryLoad={() => void loadProviders()}
+              isLoading={false}
+              backendError={apiError}
+              onRetryLoad={() => void refreshPublicConfig()}
               onAddProvider={() => {
                 setEditingProvider(null);
                 setProviderModalOpen(true);
               }}
               onEditProvider={(provider) => {
+                if (provider.id === BUILTIN_PROVIDER_ID) {
+                  pushToast(
+                    'Server-managed provider',
+                    'Built-in Free AI is configured via Vercel environment variables.',
+                    'info',
+                  );
+                  return;
+                }
                 setEditingProvider(provider);
                 setProviderModalOpen(true);
               }}
-              onDeleteProvider={(provider) =>
-                setPendingDelete({ kind: 'provider', item: provider })
-              }
+              onDeleteProvider={(provider) => {
+                if (provider.id === BUILTIN_PROVIDER_ID) return;
+                setPendingDelete({ kind: 'provider', item: provider });
+              }}
               onInspectProvider={(provider) => setInspectedProviderId(provider.id)}
               onRetestProvider={(provider) => void handleRetestProvider(provider)}
-              onSetDefaultProvider={(provider) => void handleSetDefaultProvider(provider)}
+              onSetDefaultProvider={handleSetDefaultProvider}
             />
           )}
 
           {activeRoute === 'models' && (
             <ModelLibraryView
               models={models}
-              providers={backendProvidersLoaded ? providers : []}
+              providers={providers}
               defaultModelId={settings.defaultModelId}
-              isLoading={modelsLoading}
+              isLoading={false}
               isSyncing={modelsSyncing}
-              backendError={modelsError}
-              onRetryLoad={() => void loadModels()}
+              backendError={apiError}
+              onRetryLoad={() => void refreshPublicConfig()}
               onSyncModels={(providerId) => void handleSyncModels(providerId)}
               onAddModel={() => {
                 setEditingModel(null);
@@ -971,7 +1253,7 @@ export default function App() {
                 setModelModalOpen(true);
               }}
               onDeleteModel={(model) => setPendingDelete({ kind: 'model', item: model })}
-              onSetDefaultModel={(model) => void handleSetDefaultModel(model)}
+              onSetDefaultModel={handleSetDefaultModel}
               onOpenInPlayground={(model) => {
                 setSelectedModelId(`${model.providerId}::${model.modelId}`);
                 setActiveConversationId(null);
@@ -991,13 +1273,13 @@ export default function App() {
           {activeRoute === 'conversations' && (
             <ConversationsView
               conversations={tableConversations}
-              providers={backendProvidersLoaded ? providers : []}
+              providers={providers}
               availableModels={tableAvailableModels}
               pagination={tablePagination}
-              isLoading={tableLoading}
-              backendError={tableError}
-              onQueryChange={handleConversationQueryChange}
-              onRetryLoad={() => void loadFilteredConversations(lastConvQueryRef.current)}
+              isLoading={false}
+              backendError={null}
+              onQueryChange={(q) => setConvQuery(q)}
+              onRetryLoad={() => {}}
               onOpenConversation={handleOpenConversation}
               onRenameConversation={handleRenameConversation}
               onDeleteConversation={(conv) =>
@@ -1018,8 +1300,12 @@ export default function App() {
               models={models}
               onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
               onSaveToast={() =>
-                pushToast('Preferences saved', 'Your workspace settings are updated for this session.')
+                pushToast(
+                  'Preferences saved',
+                  'Settings are stored in your browser tab sessionStorage.',
+                )
               }
+              onResetSession={handleResetSession}
             />
           )}
 
@@ -1034,7 +1320,6 @@ export default function App() {
         </DashboardShell>
       )}
 
-      {/* Custom Provider Add/Edit Modal */}
       <ProviderFormModal
         open={providerModalOpen}
         editingProvider={editingProvider}
@@ -1046,25 +1331,27 @@ export default function App() {
         autoTestOnSave={settings.autoTestOnSave}
       />
 
-      {/* Provider Details Drawer */}
       <ProviderDetailsDrawer
         provider={inspectedProvider}
         onClose={() => setInspectedProviderId(null)}
         onEdit={(provider) => {
           setInspectedProviderId(null);
+          if (provider.id === BUILTIN_PROVIDER_ID) return;
           setEditingProvider(provider);
           setProviderModalOpen(true);
         }}
-        onDelete={(provider) => setPendingDelete({ kind: 'provider', item: provider })}
+        onDelete={(provider) => {
+          if (provider.id === BUILTIN_PROVIDER_ID) return;
+          setPendingDelete({ kind: 'provider', item: provider });
+        }}
         onRetest={(provider) => void handleRetestProvider(provider)}
-        onSetDefault={(provider) => void handleSetDefaultProvider(provider)}
+        onSetDefault={handleSetDefaultProvider}
       />
 
-      {/* Model Registration / Metadata Modal */}
       <ModelFormModal
         open={modelModalOpen}
         editingModel={editingModel}
-        providers={backendProvidersLoaded ? providers : []}
+        providers={providers.filter((p) => p.id !== BUILTIN_PROVIDER_ID)}
         onClose={() => {
           setModelModalOpen(false);
           setEditingModel(null);
@@ -1072,7 +1359,6 @@ export default function App() {
         onSave={handleSaveModel}
       />
 
-      {/* Delete Confirmation Dialog */}
       <ConfirmDialog
         open={pendingDelete !== null}
         title={
@@ -1086,13 +1372,13 @@ export default function App() {
         }
         description={
           pendingDelete?.kind === 'provider'
-            ? 'This will remove the configured endpoint and its catalog entries from the backend.'
+            ? 'This removes the provider configuration and API key from your current browser session.'
             : pendingDelete?.kind === 'model'
-              ? `"${pendingDelete.item.modelId}" will be removed from the model library and its provider's configured list.`
+              ? `"${pendingDelete.item.modelId}" will be removed from your session model library.`
               : pendingDelete?.kind === 'conversation'
                 ? `"${pendingDelete.item.title}" will be permanently removed from your session history.`
                 : pendingDelete?.kind === 'knowledge'
-                  ? `"${pendingDelete.item.title}" will be removed from the Knowledge Base.`
+                  ? `"${pendingDelete.item.title}" will be removed from your temporary session Knowledge Base.`
                   : ''
         }
         confirmLabel={
@@ -1106,7 +1392,6 @@ export default function App() {
         onCancel={() => setPendingDelete(null)}
       />
 
-      {/* Toast Notifications */}
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </>
   );

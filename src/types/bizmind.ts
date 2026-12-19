@@ -141,6 +141,35 @@ export interface KnowledgeEntry {
   fileSize?: string;
 }
 
+export interface KnowledgeChunk {
+  id: string;
+  entryId: string;
+  title: string;
+  category: KnowledgeCategory;
+  text: string;
+}
+
+export interface SessionUsageEvent {
+  id: string;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  requestType: 'chat' | 'test' | 'discover';
+  status: 'success' | 'error';
+  latencyMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  timestamp: string;
+}
+
+export interface BuiltInFreeAIStatus {
+  available: boolean;
+  provider: string | null;
+  model: string | null;
+  apiFormat: string | null;
+}
+
 export interface ToastNotice {
   id: string;
   title: string;

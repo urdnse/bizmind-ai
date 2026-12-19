@@ -2,40 +2,56 @@ import type {
   AIModel,
   AIProvider,
   ApiFormat,
-  ChatMessage,
-  Conversation,
+  BuiltInFreeAIStatus,
   ModelCapability,
-  ModelCategory,
   ProviderType,
   TokenUsage,
 } from '../types/bizmind';
 
 /**
  * Typed HTTP client connecting the BizMind AI React frontend to the
- * Python Flask backend (/backend). Requests use relative /api/* paths
- * so Vite's dev proxy or a reverse proxy handles routing seamlessly.
+ * stateless Python Flask API hosted on Vercel (/api/*).
+ *
+ * No user data or BYOK credentials are persisted server-side.
+ * Every request sends the information needed to execute independently.
  */
 
 export interface BackendHealthResponse {
   status: 'ok' | 'error';
   service: string;
-  phase: string;
+  architecture: string;
+  database: null;
+  storage: string;
   environment: string;
   pythonVersion: string;
-  encryptionConfigured: boolean;
+  builtInFreeAI: BuiltInFreeAIStatus;
 }
 
-export interface DatabaseHealthResponse {
-  status: 'ok' | 'error';
-  database: string;
-  counts?: {
-    providers: number;
-    models: number;
-    conversations: number;
-    messages: number;
-    knowledgeEntries: number;
-    usageEvents: number;
+export interface PublicConfigResponse {
+  service: string;
+  architecture: string;
+  storageMode: string;
+  requiresAuth: boolean;
+  builtInFreeAI: BuiltInFreeAIStatus;
+  supportedProviders: Array<{ type: ProviderType; category: string }>;
+  supportedApiFormats: ApiFormat[];
+  limits: {
+    maxPayloadBytes: number;
+    maxMessageChars: number;
+    maxContextChars: number;
+    maxContextMessages: number;
+    maxKnowledgeContextChars: number;
   };
+}
+
+export interface StatelessProviderConfig {
+  name?: string;
+  type: ProviderType;
+  apiFormat: ApiFormat;
+  baseUrl: string;
+  apiKey: string;
+  organizationId?: string;
+  customHeaders?: string;
 }
 
 export interface ProviderPayload {
@@ -57,13 +73,47 @@ export interface ProviderPayload {
 
 export interface ProviderTestPayload {
   providerId?: string;
+  provider?: StatelessProviderConfig;
   type?: ProviderType;
   apiFormat?: ApiFormat;
   baseUrl?: string;
   apiKey?: string;
-  modelId?: string;
+  modelId: string;
   organizationId?: string;
   customHeaders?: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface ConversationListParams {
+  q?: string;
+  providerId?: string;
+  modelId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  sort?: 'newest' | 'oldest';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ModelWritePayload {
+  providerId?: string;
+  modelId?: string;
+  name?: string;
+  category?: AIModel['category'];
+  description?: string;
+  contextWindowTokens?: number | null;
+  capabilities?: ModelCapability[];
+  inputPricePer1M?: number | null;
+  outputPricePer1M?: number | null;
+  speedTier?: 'Instant' | 'Fast' | 'Deep';
+  availability?: 'Available' | 'Limited' | 'Offline';
+  isDefault?: boolean;
 }
 
 export interface ProviderTestResponse {
@@ -76,7 +126,75 @@ export interface ProviderTestResponse {
   modelFound: boolean | null;
   checkedAt: string;
   protocol: string;
-  provider?: AIProvider;
+}
+
+export interface DiscoveredModelResponse {
+  ok: boolean;
+  supported: boolean;
+  statusCode: number | null;
+  message: string;
+  checkedAt: string;
+  models: Array<{
+    modelId: string;
+    name: string;
+    description: string;
+    contextWindowTokens: number | null;
+    capabilities: ModelCapability[];
+    inputPricePer1M: number | null;
+    outputPricePer1M: number | null;
+  }>;
+}
+
+export interface ChatRequestPayload {
+  useBuiltInFreeAI?: boolean;
+  provider?: StatelessProviderConfig;
+  modelId?: string;
+  message?: string;
+  messages?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  systemInstruction?: string;
+  knowledgeContext?: string;
+  temperature?: number;
+  maxTokens?: number;
+  stream?: boolean;
+  regenerate?: boolean;
+  requestId?: string;
+}
+
+export interface ChatCompletionResponse {
+  content: string;
+  role: 'assistant';
+  providerName: string;
+  providerType: string;
+  modelId: string;
+  usage: TokenUsage | null;
+  latencyMs: number | null;
+  usedBuiltInFreeAI: boolean;
+  requestId: string | null;
+}
+
+export interface ChatStreamMeta {
+  providerName: string;
+  providerType: string;
+  modelId: string;
+  modelName?: string;
+  supportsStreaming: boolean;
+  usedBuiltInFreeAI: boolean;
+  requestId: string | null;
+}
+
+export interface ChatStreamHandlers {
+  onMeta?: (meta: ChatStreamMeta) => void;
+  onDelta?: (text: string) => void;
+  onDone?: (payload: ChatCompletionResponse) => void;
+}
+
+export interface KnowledgeSearchMatch {
+  id: string;
+  entryId: string;
+  title: string;
+  category: string;
+  text: string;
+  score: number;
 }
 
 export class ApiError extends Error {
@@ -92,6 +210,18 @@ export class ApiError extends Error {
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+export function toStatelessProviderConfig(provider: AIProvider): StatelessProviderConfig {
+  return {
+    name: provider.name,
+    type: provider.type,
+    apiFormat: provider.apiFormat,
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
+    organizationId: provider.organizationId,
+    customHeaders: provider.customHeaders,
+  };
+}
 
 export async function apiRequest<T>(
   path: string,
@@ -116,12 +246,15 @@ export async function apiRequest<T>(
     const payload = isJson ? await response.json() : await response.text();
 
     if (!response.ok) {
-      const obj = isJson && payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+      const obj =
+        isJson && payload && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)
+          : null;
       const message =
         obj && 'error' in obj
           ? String(obj.error)
           : response.status === 502 || response.status === 504
-            ? 'Backend service is unreachable. Start the Python Flask server on port 5000 and retry.'
+            ? 'API service is temporarily unreachable. Please retry.'
             : `Request failed (${response.status})`;
       const fieldErrors =
         obj && obj.fieldErrors && typeof obj.fieldErrors === 'object'
@@ -132,7 +265,7 @@ export async function apiRequest<T>(
 
     if (!isJson) {
       throw new ApiError(
-        'Backend API did not return JSON. Start the Python Flask server on http://127.0.0.1:5000 and retry.',
+        'API endpoint did not return JSON. Verify backend routing is configured.',
         response.status || 502,
       );
     }
@@ -141,10 +274,10 @@ export async function apiRequest<T>(
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('Request timed out while waiting for the backend server.', 504);
+      throw new ApiError('Request timed out waiting for the API.', 504);
     }
     throw new ApiError(
-      'Unable to reach the Python Flask backend. Ensure it is running on http://127.0.0.1:5000.',
+      'Unable to reach the BizMind AI API. Check your connection or local dev server.',
       503,
     );
   } finally {
@@ -156,44 +289,15 @@ export function checkBackendHealth(): Promise<BackendHealthResponse> {
   return apiRequest<BackendHealthResponse>('/api/health', { method: 'GET' }, 5000);
 }
 
-export function checkDatabaseHealth(): Promise<DatabaseHealthResponse> {
-  return apiRequest<DatabaseHealthResponse>('/api/health/db', { method: 'GET' }, 5000);
+export function getPublicConfig(): Promise<PublicConfigResponse> {
+  return apiRequest<PublicConfigResponse>('/api/config/public', { method: 'GET' }, 8000);
 }
 
-export function listProviders(): Promise<{ providers: AIProvider[] }> {
-  return apiRequest<{ providers: AIProvider[] }>('/api/providers', { method: 'GET' }, 10000);
-}
-
-export function getProvider(id: string): Promise<{ provider: AIProvider }> {
-  return apiRequest<{ provider: AIProvider }>(`/api/providers/${encodeURIComponent(id)}`, {
-    method: 'GET',
-  });
-}
-
-export function createProvider(payload: ProviderPayload): Promise<{ provider: AIProvider }> {
-  return apiRequest<{ provider: AIProvider }>('/api/providers', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateProvider(
-  id: string,
-  payload: ProviderPayload,
-): Promise<{ provider: AIProvider }> {
-  return apiRequest<{ provider: AIProvider }>(`/api/providers/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteProvider(
-  id: string,
-): Promise<{ deleted: boolean; id: string; name: string }> {
-  return apiRequest<{ deleted: boolean; id: string; name: string }>(
-    `/api/providers/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  );
+export function getPublicModels(): Promise<{
+  models: AIModel[];
+  builtInFreeAI: BuiltInFreeAIStatus;
+}> {
+  return apiRequest('/api/models', { method: 'GET' }, 8000);
 }
 
 export function testProviderConnection(
@@ -209,279 +313,31 @@ export function testProviderConnection(
   );
 }
 
-export function setDefaultProvider(id: string): Promise<{ provider: AIProvider }> {
-  return apiRequest<{ provider: AIProvider }>(
-    `/api/providers/${encodeURIComponent(id)}/default`,
-    { method: 'PATCH' },
-  );
-}
-
-// --- Phase 3: Conversations & Real AI Chat ---
-
-export interface ChatSendPayload {
-  conversationId?: string | null;
-  providerId: string;
-  modelId: string;
-  message?: string;
-  temperature?: number;
-  maxTokens?: number;
-  stream?: boolean;
-  regenerate?: boolean;
-}
-
-export interface ChatSendResponse {
-  conversation: Conversation;
-  userMessage: ChatMessage | null;
-  assistantMessage: ChatMessage;
-  usage: TokenUsage | null;
-  latencyMs: number | null;
-  providerId: string;
-  providerName: string;
-  modelId: string;
-  modelName: string;
-}
-
-export interface ChatStreamMeta {
-  conversationId: string | null;
-  providerId: string;
-  providerName: string;
-  modelId: string;
-  modelName: string;
-  supportsStreaming: boolean;
-  isRegenerate: boolean;
-}
-
-export interface ChatStreamHandlers {
-  onMeta?: (meta: ChatStreamMeta) => void;
-  onDelta?: (text: string) => void;
-  onDone?: (payload: {
-    conversation: Conversation;
-    userMessage: ChatMessage | null;
-    assistantMessage: ChatMessage;
-    usage: TokenUsage | null;
-    latencyMs: number | null;
-  }) => void;
-}
-
-export interface PaginationMeta {
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-}
-
-export interface ConversationListParams {
-  q?: string;
-  providerId?: string;
-  modelId?: string;
-  dateFrom?: string;
-  dateTo?: string;
-  sort?: 'newest' | 'oldest';
-  page?: number;
-  pageSize?: number;
-}
-
-export interface ConversationListResponse {
-  conversations: Conversation[];
-  pagination?: PaginationMeta;
-  sort?: 'newest' | 'oldest';
-  availableModels?: string[];
-}
-
-export function listConversations(
-  params?: ConversationListParams,
-): Promise<ConversationListResponse> {
-  const qs = new URLSearchParams();
-  if (params?.q?.trim()) qs.set('q', params.q.trim());
-  if (params?.providerId && params.providerId !== 'all') qs.set('providerId', params.providerId);
-  if (params?.modelId && params.modelId !== 'all') qs.set('modelId', params.modelId);
-  if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
-  if (params?.dateTo) qs.set('dateTo', params.dateTo);
-  if (params?.sort) qs.set('sort', params.sort);
-  if (params?.page) qs.set('page', String(params.page));
-  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
-  const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  return apiRequest<ConversationListResponse>(`/api/conversations${suffix}`, { method: 'GET' }, 10000);
-}
-
-// --- Phase 4.1: Model Library ---
-
-export interface ModelListParams {
-  q?: string;
-  providerId?: string;
-  category?: ModelCategory | 'All';
-  availability?: string;
-  page?: number;
-  pageSize?: number;
-}
-
-export interface ModelListResponse {
-  models: AIModel[];
-  pagination?: PaginationMeta;
-}
-
-export interface ModelWritePayload {
-  providerId?: string;
-  modelId?: string;
-  name?: string;
-  category?: ModelCategory;
-  description?: string;
-  contextWindowTokens?: number | null;
-  capabilities?: ModelCapability[];
-  inputPricePer1M?: number | null;
-  outputPricePer1M?: number | null;
-  speedTier?: 'Instant' | 'Fast' | 'Deep';
-  availability?: 'Available' | 'Limited' | 'Offline';
-  isDefault?: boolean;
-}
-
-export interface ModelSyncProviderResult {
-  providerId: string;
-  providerName: string;
-  ok: boolean;
-  supported: boolean;
-  statusCode?: number | null;
-  added: number;
-  updated: number;
-  totalDiscovered?: number;
-  message: string;
-  syncedAt?: string;
-}
-
-export interface ModelSyncResponse {
-  results: ModelSyncProviderResult[];
-  summary: {
-    providersChecked: number;
-    totalAdded: number;
-    totalUpdated: number;
-  };
-}
-
-export function listModels(params?: ModelListParams): Promise<ModelListResponse> {
-  const qs = new URLSearchParams();
-  if (params?.q?.trim()) qs.set('q', params.q.trim());
-  if (params?.providerId && params.providerId !== 'all') qs.set('providerId', params.providerId);
-  if (params?.category && params.category !== 'All') qs.set('category', params.category);
-  if (params?.availability && params.availability !== 'all') {
-    qs.set('availability', params.availability);
-  }
-  if (params?.page) qs.set('page', String(params.page));
-  if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
-  const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  return apiRequest<ModelListResponse>(`/api/models${suffix}`, { method: 'GET' }, 10000);
-}
-
-export function getModel(id: string): Promise<{ model: AIModel }> {
-  return apiRequest<{ model: AIModel }>(`/api/models/${encodeURIComponent(id)}`, { method: 'GET' });
-}
-
-export function listProviderModels(providerId: string): Promise<{ providerId: string; models: AIModel[] }> {
-  return apiRequest<{ providerId: string; models: AIModel[] }>(
-    `/api/providers/${encodeURIComponent(providerId)}/models`,
-    { method: 'GET' },
-  );
-}
-
-export function createModel(payload: ModelWritePayload): Promise<{ model: AIModel }> {
-  return apiRequest<{ model: AIModel }>('/api/models', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateModel(id: string, payload: ModelWritePayload): Promise<{ model: AIModel }> {
-  return apiRequest<{ model: AIModel }>(`/api/models/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteModel(id: string): Promise<{ deleted: boolean; id: string; name: string }> {
-  return apiRequest<{ deleted: boolean; id: string; name: string }>(
-    `/api/models/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  );
-}
-
-export function syncModels(providerId?: string): Promise<ModelSyncResponse> {
-  return apiRequest<ModelSyncResponse>(
-    '/api/models/sync',
+export function discoverProviderModels(
+  provider: StatelessProviderConfig,
+): Promise<DiscoveredModelResponse> {
+  return apiRequest<DiscoveredModelResponse>(
+    '/api/models/discover',
     {
       method: 'POST',
-      body: JSON.stringify(providerId ? { providerId } : {}),
+      body: JSON.stringify({ provider }),
     },
-    30000,
+    25000,
   );
 }
 
-export function createConversation(payload: {
-  title?: string;
-  providerId?: string;
-  modelId?: string;
-}): Promise<{ conversation: Conversation }> {
-  return apiRequest<{ conversation: Conversation }>('/api/conversations', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export function getConversation(id: string): Promise<{ conversation: Conversation }> {
-  return apiRequest<{ conversation: Conversation }>(
-    `/api/conversations/${encodeURIComponent(id)}`,
-    { method: 'GET' },
+export function searchKnowledgeApi(
+  query: string,
+  chunks: Array<{ id: string; entryId: string; title: string; category: string; text: string }>,
+  topK = 5,
+): Promise<{ query: string; matches: KnowledgeSearchMatch[] }> {
+  return apiRequest(
+    '/api/knowledge/search',
+    {
+      method: 'POST',
+      body: JSON.stringify({ query, chunks, topK }),
+    },
     10000,
-  );
-}
-
-export function renameConversation(
-  id: string,
-  title: string,
-): Promise<{ conversation: Conversation }> {
-  return apiRequest<{ conversation: Conversation }>(
-    `/api/conversations/${encodeURIComponent(id)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ title }),
-    },
-  );
-}
-
-export function deleteConversation(
-  id: string,
-): Promise<{ deleted: boolean; id: string; title: string }> {
-  return apiRequest<{ deleted: boolean; id: string; title: string }>(
-    `/api/conversations/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  );
-}
-
-export function sendChatMessage(
-  payload: ChatSendPayload,
-  signal?: AbortSignal,
-): Promise<ChatSendResponse> {
-  return apiRequestWithSignal<ChatSendResponse>(
-    '/api/chat/send',
-    {
-      method: 'POST',
-      body: JSON.stringify({ ...payload, stream: false }),
-    },
-    signal,
-    65000,
-  );
-}
-
-export function regenerateChatMessage(
-  payload: Omit<ChatSendPayload, 'message' | 'regenerate'>,
-  signal?: AbortSignal,
-): Promise<ChatSendResponse> {
-  return apiRequestWithSignal<ChatSendResponse>(
-    '/api/chat/regenerate',
-    {
-      method: 'POST',
-      body: JSON.stringify({ ...payload, stream: false }),
-    },
-    signal,
-    65000,
   );
 }
 
@@ -525,15 +381,12 @@ async function apiRequestWithSignal<T>(
         obj && 'error' in obj
           ? String(obj.error)
           : response.status === 502 || response.status === 504
-            ? 'Backend service is unreachable. Start the Python Flask server on port 5000 and retry.'
+            ? 'API service is temporarily unreachable. Please retry.'
             : `Request failed (${response.status})`;
       throw new ApiError(msg, response.status);
     }
     if (!isJson) {
-      throw new ApiError(
-        'Backend API did not return JSON. Start the Python Flask server on http://127.0.0.1:5000 and retry.',
-        response.status || 502,
-      );
+      throw new ApiError('API endpoint did not return JSON.', response.status || 502);
     }
     return body as T;
   } catch (err) {
@@ -545,7 +398,7 @@ async function apiRequestWithSignal<T>(
       throw err;
     }
     throw new ApiError(
-      'Unable to reach the Python Flask backend. Ensure it is running on http://127.0.0.1:5000.',
+      'Unable to reach the BizMind AI API. Check your connection or local dev server.',
       503,
     );
   } finally {
@@ -556,9 +409,39 @@ async function apiRequestWithSignal<T>(
   }
 }
 
+export function sendChatMessage(
+  payload: ChatRequestPayload,
+  signal?: AbortSignal,
+): Promise<ChatCompletionResponse> {
+  return apiRequestWithSignal<ChatCompletionResponse>(
+    '/api/chat/send',
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, stream: false }),
+    },
+    signal,
+    65000,
+  );
+}
+
+export function regenerateChatMessage(
+  payload: ChatRequestPayload,
+  signal?: AbortSignal,
+): Promise<ChatCompletionResponse> {
+  return apiRequestWithSignal<ChatCompletionResponse>(
+    '/api/chat/regenerate',
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, stream: false, regenerate: true }),
+    },
+    signal,
+    65000,
+  );
+}
+
 export async function streamChatMessage(
   path: '/api/chat/send' | '/api/chat/stream' | '/api/chat/regenerate',
-  payload: ChatSendPayload,
+  payload: ChatRequestPayload,
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -578,7 +461,7 @@ export async function streamChatMessage(
       throw err;
     }
     throw new ApiError(
-      'Unable to reach the Python Flask backend. Ensure it is running on http://127.0.0.1:5000.',
+      'Unable to reach the BizMind AI API. Check your connection or local dev server.',
       503,
     );
   }
@@ -587,7 +470,7 @@ export async function streamChatMessage(
   if (!response.ok) {
     let message =
       response.status === 502 || response.status === 504
-        ? 'Backend service is unreachable. Start the Python Flask server on port 5000 and retry.'
+        ? 'API service is temporarily unreachable. Please retry.'
         : `Request failed (${response.status})`;
     if (contentType.includes('application/json')) {
       try {
@@ -603,10 +486,7 @@ export async function streamChatMessage(
   }
 
   if (!contentType.includes('text/event-stream') || !response.body) {
-    throw new ApiError(
-      'Backend did not return a live stream. Start the Python Flask server on http://127.0.0.1:5000 and retry.',
-      502,
-    );
+    throw new ApiError('API did not return a valid Server-Sent Events stream.', 502);
   }
 
   const reader = response.body.getReader();
@@ -649,15 +529,7 @@ export async function streamChatMessage(
       throw new ApiError(msg, status);
     } else if (eventName === 'done') {
       receivedDone = true;
-      handlers.onDone?.(
-        parsed as unknown as {
-          conversation: Conversation;
-          userMessage: ChatMessage | null;
-          assistantMessage: ChatMessage;
-          usage: TokenUsage | null;
-          latencyMs: number | null;
-        },
-      );
+      handlers.onDone?.(parsed as unknown as ChatCompletionResponse);
     }
   };
 

@@ -171,12 +171,12 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
 
     try {
       const cleanKey = apiKey.trim();
+      const effectiveKey = clearApiKey ? undefined : cleanKey || editingProvider?.apiKey || undefined;
       const result = await testProviderConnection({
-        providerId: editingProvider?.id,
         type,
         apiFormat,
         baseUrl: baseUrl.trim(),
-        apiKey: !clearApiKey && cleanKey ? cleanKey : undefined,
+        apiKey: effectiveKey,
         modelId: modelId.trim(),
         organizationId: organizationId.trim() || undefined,
         customHeaders: customHeaders.trim() || undefined,
@@ -267,7 +267,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
               {editingProvider ? `Edit ${editingProvider.name}` : 'Add Custom AI Provider'}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-[#B4B0C2]">
-              API keys are encrypted on the backend before storage and never returned in plaintext.
+              BYOK API keys are stored only in this browser tab&apos;s sessionStorage and sent per request over HTTPS. They are never saved on the server. Note: sessionStorage is accessible to same-origin JavaScript.
             </p>
           </div>
           <button
@@ -377,7 +377,7 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
                   }}
                   placeholder={
                     editingProvider && hasSavedKey
-                      ? 'Leave blank to keep saved encrypted key'
+                      ? 'Leave blank to keep current session key'
                       : preset.keyPlaceholder
                   }
                   autoComplete="off"

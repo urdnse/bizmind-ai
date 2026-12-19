@@ -116,7 +116,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             Conversations
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Browse, search titles and message content, filter, and reopen saved database sessions.
+            Browse, search titles and message content, filter, and reopen conversations from your current browser session.
           </p>
         </div>
 
@@ -266,7 +266,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
           </h2>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
             {backendError
-              ? 'Start the Python Flask backend on http://127.0.0.1:5000 and retry to load saved threads.'
+              ? 'Unable to reach the API right now. Please retry.'
               : 'Try clearing filters or start a new conversation in the AI Playground.'}
           </p>
         </div>

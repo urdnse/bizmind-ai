@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   Loader2,
+  RefreshCw,
+  Search,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -16,7 +20,9 @@ import type {
 import { PROVIDER_PRESETS } from '../../data/mockData';
 import {
   ApiError,
+  type DiscoveredModelResponse,
   type ProviderPayload,
+  discoverProviderModels,
   testProviderConnection,
 } from '../../services/api';
 import {
@@ -63,6 +69,11 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [testState, setTestState] = useState<ConnectionStatus>('not_configured');
   const [testMessage, setTestMessage] = useState('');
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModelResponse['models']>([]);
+  const [fetchState, setFetchState] = useState<'idle' | 'loading' | 'success' | 'empty' | 'error'>('idle');
+  const [fetchMessage, setFetchMessage] = useState('');
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
 
   const hasSavedKey = Boolean(editingProvider?.hasApiKey);
 
@@ -107,7 +118,22 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
     setErrors({});
     setSaveError('');
     setIsSaving(false);
+    setDiscoveredModels([]);
+    setFetchState('idle');
+    setFetchMessage('');
+    setModelPickerOpen(false);
+    setModelSearch('');
   }, [open, editingProvider]);
+
+  const filteredDiscoveredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return discoveredModels;
+    return discoveredModels.filter(
+      (m) =>
+        m.modelId.toLowerCase().includes(q) ||
+        (m.name && m.name.toLowerCase().includes(q)),
+    );
+  }, [discoveredModels, modelSearch]);
 
   if (!open) return null;
 
@@ -155,6 +181,109 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       if (err.fieldErrors.modelId) next.modelId = err.fieldErrors.modelId;
       if (err.fieldErrors.customHeaders) next.customHeaders = err.fieldErrors.customHeaders;
       if (Object.keys(next).length > 0) setErrors(next);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (fetchState === 'loading') return;
+
+    const cleanUrl = baseUrl.trim();
+    const cleanKey = clearApiKey ? '' : apiKey.trim() || editingProvider?.apiKey || '';
+    const nextErrors: ProviderValidationErrors = {};
+
+    if (!cleanUrl) {
+      nextErrors.baseUrl = 'Enter an API Base URL before fetching models.';
+    } else {
+      try {
+        const parsed = new URL(cleanUrl);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          nextErrors.baseUrl = 'Endpoint URL must start with https:// or http://.';
+        }
+      } catch {
+        nextErrors.baseUrl = 'Enter a valid endpoint URL (e.g. https://api.openai.com/v1).';
+      }
+    }
+
+    if (!cleanKey) {
+      nextErrors.apiKey = 'Enter an API key before fetching models.';
+    }
+
+    if (customHeaders.trim()) {
+      try {
+        const parsedHeaders = JSON.parse(customHeaders);
+        if (!parsedHeaders || typeof parsedHeaders !== 'object' || Array.isArray(parsedHeaders)) {
+          nextErrors.customHeaders = 'Custom headers must be a JSON object.';
+        }
+      } catch {
+        nextErrors.customHeaders = 'Custom headers must be valid JSON.';
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors((prev) => ({ ...prev, ...nextErrors }));
+      setFetchState('error');
+      setFetchMessage(
+        nextErrors.baseUrl || nextErrors.apiKey || nextErrors.customHeaders || 'Fix validation errors before fetching models.',
+      );
+      return;
+    }
+
+    setFetchState('loading');
+    setFetchMessage('Fetching available models from provider...');
+    setModelSearch('');
+
+    try {
+      const outcome = await discoverProviderModels({
+        name: name.trim() || type,
+        type,
+        apiFormat,
+        baseUrl: cleanUrl,
+        apiKey: cleanKey,
+        organizationId: organizationId.trim() || undefined,
+        customHeaders: customHeaders.trim() || undefined,
+      });
+
+      if (!outcome.ok) {
+        setDiscoveredModels([]);
+        setModelPickerOpen(false);
+        setFetchState('error');
+        setFetchMessage(outcome.message || 'Unable to fetch models from this provider.');
+        return;
+      }
+
+      const items = Array.isArray(outcome.models) ? outcome.models : [];
+      setDiscoveredModels(items);
+
+      if (items.length === 0) {
+        setModelPickerOpen(false);
+        setFetchState('empty');
+        setFetchMessage('No models found. Enter a model ID manually below.');
+        return;
+      }
+
+      setFetchState('success');
+      setFetchMessage(`Fetched ${items.length} model${items.length === 1 ? '' : 's'}.`);
+      setModelPickerOpen(true);
+
+      // Preserve any existing modelId selection; never overwrite unexpectedly.
+      const trimmedCurrent = modelId.trim();
+      if (trimmedCurrent && items.some((m) => m.modelId === trimmedCurrent)) {
+        setFetchMessage(
+          `Fetched ${items.length} model${items.length === 1 ? '' : 's'}. Current selection preserved.`,
+        );
+      }
+    } catch (err) {
+      setDiscoveredModels([]);
+      setModelPickerOpen(false);
+      setFetchState('error');
+      const rawMessage =
+        err instanceof ApiError || err instanceof Error
+          ? err.message
+          : 'Failed to fetch models from provider.';
+      // Extra client-side guard to avoid ever displaying the entered API key.
+      const safeMessage =
+        cleanKey && cleanKey.length >= 4 ? rawMessage.split(cleanKey).join('[REDACTED]') : rawMessage;
+      setFetchMessage(safeMessage);
     }
   };
 
@@ -412,22 +541,131 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
             </div>
 
             <div>
-              <label htmlFor="prov-model" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
-                Model Identifier
-              </label>
-              <input
-                id="prov-model"
-                type="text"
-                value={modelId}
-                onChange={(e) => {
-                  setModelId(e.target.value);
-                  setErrors((prev) => ({ ...prev, modelId: undefined }));
-                }}
-                placeholder={preset.sampleModel}
-                className={`mt-1.5 w-full rounded-xl border bg-[var(--bg-secondary)] px-3.5 py-2.5 font-mono text-xs text-slate-950 outline-none transition-colors placeholder:text-slate-400 focus:border-violet-500 dark:text-white ${
-                  errors.modelId ? 'border-rose-500' : 'border-violet-400/20'
-                }`}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="prov-model" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
+                  Model Identifier
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleFetchModels()}
+                  disabled={fetchState === 'loading'}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-600/15 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition-colors hover:bg-violet-600/25 disabled:cursor-not-allowed disabled:opacity-60 dark:text-violet-200 dark:hover:bg-violet-500/25"
+                >
+                  {fetchState === 'loading' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {fetchState === 'loading' ? 'Fetching Models...' : 'Fetch Models'}
+                </button>
+              </div>
+              <div className="relative mt-1.5">
+                <input
+                  id="prov-model"
+                  type="text"
+                  value={modelId}
+                  onChange={(e) => {
+                    setModelId(e.target.value);
+                    setErrors((prev) => ({ ...prev, modelId: undefined }));
+                  }}
+                  placeholder={preset.sampleModel}
+                  className={`w-full rounded-xl border bg-[var(--bg-secondary)] px-3.5 py-2.5 font-mono text-xs text-slate-950 outline-none transition-colors placeholder:text-slate-400 focus:border-violet-500 dark:text-white ${
+                    discoveredModels.length > 0 ? 'pr-9' : ''
+                  } ${errors.modelId ? 'border-rose-500' : 'border-violet-400/20'}`}
+                />
+                {discoveredModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setModelPickerOpen((o) => !o)}
+                    aria-label="Toggle fetched models dropdown"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-500 hover:bg-violet-500/10 hover:text-violet-600 dark:text-slate-400 dark:hover:text-violet-300"
+                  >
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${modelPickerOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                )}
+
+                {modelPickerOpen && discoveredModels.length > 0 && (
+                  <div className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-xl border border-violet-400/25 bg-[var(--bg-card)] shadow-2xl">
+                    <div className="flex items-center gap-2 border-b border-violet-400/15 px-3 py-2">
+                      <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder="Search fetched models..."
+                        aria-label="Search fetched models"
+                        className="w-full bg-transparent text-xs text-slate-950 outline-none placeholder:text-slate-400 dark:text-white"
+                      />
+                    </div>
+                    <ul
+                      role="listbox"
+                      aria-label="Fetched provider models"
+                      className="max-h-52 overflow-y-auto py-1"
+                    >
+                      {filteredDiscoveredModels.length === 0 ? (
+                        <li className="px-3 py-2.5 text-center text-xs text-slate-500 dark:text-[#9E98B3]">
+                          No models match &ldquo;{modelSearch}&rdquo;.
+                        </li>
+                      ) : (
+                        filteredDiscoveredModels.map((m) => {
+                          const isSelected = modelId.trim() === m.modelId;
+                          const hasDistinctName =
+                            Boolean(m.name) && m.name.trim() !== m.modelId;
+                          return (
+                            <li key={m.modelId} role="option" aria-selected={isSelected}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModelId(m.modelId);
+                                  setErrors((prev) => ({ ...prev, modelId: undefined }));
+                                  setModelPickerOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-violet-500/10 ${
+                                  isSelected
+                                    ? 'bg-violet-600/15 text-violet-700 dark:text-violet-200'
+                                    : 'text-slate-800 dark:text-[#E5E2F0]'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate font-mono text-xs font-medium">
+                                    {m.modelId}
+                                  </div>
+                                  {hasDistinctName && (
+                                    <div className="truncate text-[11px] text-slate-500 dark:text-[#9E98B3]">
+                                      {m.name}
+                                    </div>
+                                  )}
+                                </div>
+                                {isSelected && (
+                                  <Check
+                                    className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-300"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+                            </li>
+                          );
+                        })
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+              {fetchState !== 'idle' && fetchMessage && (
+                <p
+                  className={`mt-1 text-[11px] ${
+                    fetchState === 'success'
+                      ? 'text-emerald-600 dark:text-emerald-300'
+                      : fetchState === 'error'
+                        ? 'text-rose-500'
+                        : 'text-slate-500 dark:text-[#9E98B3]'
+                  }`}
+                >
+                  {fetchMessage}
+                </p>
+              )}
               {errors.modelId && <p className="mt-1 text-xs text-rose-500">{errors.modelId}</p>}
             </div>
           </div>

@@ -225,6 +225,155 @@ class StatelessBackendTestCase(unittest.TestCase):
         self.assertNotIn("mySecretToken999", redacted)
         self.assertNotIn("sk-synth-1234", redacted)
 
+    def test_discover_models_success_multiple_models(self) -> None:
+        from datetime import datetime, timezone
+        from app.services.provider_adapters import DiscoveredModel, DiscoveryResult
+
+        class _FakeDiscoveryAdapter:
+            def list_models(self, **kwargs):
+                return DiscoveryResult(
+                    ok=True,
+                    supported=True,
+                    models=[
+                        DiscoveredModel(model_id="gpt-4.1", display_name="GPT-4.1"),
+                        DiscoveredModel(model_id="gpt-4.1-mini", display_name="GPT-4.1 Mini"),
+                    ],
+                    status_code=200,
+                    message="Discovered 2 model(s).",
+                    checked_at=datetime.now(timezone.utc),
+                )
+
+        with patch("app.services.provider_service.get_provider_adapter", return_value=_FakeDiscoveryAdapter()):
+            resp = self.client.post(
+                "/api/models/discover",
+                json={
+                    "provider": {
+                        "type": "openai",
+                        "apiFormat": "openai-compatible",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "apiKey": "sk-synthetic-discover-1234",
+                    }
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual([m["modelId"] for m in data["models"]], ["gpt-4.1", "gpt-4.1-mini"])
+        self.assertNotIn("sk-synthetic-discover-1234", resp.get_data(as_text=True))
+
+    def test_discover_models_empty_list(self) -> None:
+        from datetime import datetime, timezone
+        from app.services.provider_adapters import DiscoveryResult
+
+        class _EmptyAdapter:
+            def list_models(self, **kwargs):
+                return DiscoveryResult(
+                    ok=True,
+                    supported=True,
+                    models=[],
+                    status_code=200,
+                    message="No models returned.",
+                    checked_at=datetime.now(timezone.utc),
+                )
+
+        with patch("app.services.provider_service.get_provider_adapter", return_value=_EmptyAdapter()):
+            resp = self.client.post(
+                "/api/models/discover",
+                json={
+                    "provider": {
+                        "type": "custom-openai",
+                        "apiFormat": "openai-compatible",
+                        "baseUrl": "https://api.example.com/v1",
+                        "apiKey": "sk-synthetic-empty-1234",
+                    }
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["models"], [])
+
+    def test_discover_models_invalid_key_redacted_and_malformed_response(self) -> None:
+        class _FakeResponse:
+            def __init__(self, status_code: int, payload, headers=None):
+                self.status_code = status_code
+                self._payload = payload
+                self.headers = headers or {}
+
+            def json(self):
+                if isinstance(self._payload, Exception):
+                    raise self._payload
+                return self._payload
+
+        class _FakeHttpClient:
+            def __init__(self, resp):
+                self._resp = resp
+
+            def request(self, **_kwargs):
+                return self._resp
+
+        from app.services.provider_adapters import OpenAICompatibleAdapter
+
+        adapter = OpenAICompatibleAdapter(provider_type="custom-openai")
+        self.assertEqual(adapter._models_endpoint("https://api.example.com/v1"), "https://api.example.com/v1/models")
+        self.assertEqual(adapter._models_endpoint("https://api.example.com/v1/models"), "https://api.example.com/v1/models")
+
+        with patch("app.security.socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 443))]):
+            # Invalid API key (401) with key echoed in body
+            res_401 = adapter.list_models(
+                base_url="https://api.example.com/v1",
+                api_key="sk-synthetic-bad-key-9999",
+                http_client=_FakeHttpClient(_FakeResponse(401, {"error": {"message": "Invalid sk-synthetic-bad-key-9999"}})),
+            )
+            self.assertFalse(res_401.ok)
+            self.assertEqual(res_401.status_code, 401)
+            self.assertNotIn("sk-synthetic-bad-key-9999", res_401.message)
+
+            # Malformed JSON response
+            res_bad = adapter.list_models(
+                base_url="https://api.example.com/v1",
+                api_key="sk-synthetic-good-key-1111",
+                http_client=_FakeHttpClient(_FakeResponse(200, ValueError("bad json"))),
+            )
+            self.assertFalse(res_bad.ok)
+            self.assertEqual(res_bad.status_code, 502)
+
+            # Missing model array
+            res_no_arr = adapter.list_models(
+                base_url="https://api.example.com/v1",
+                api_key="sk-synthetic-good-key-1111",
+                http_client=_FakeHttpClient(_FakeResponse(200, {"not_data": 123})),
+            )
+            self.assertFalse(res_no_arr.ok)
+            self.assertEqual(res_no_arr.status_code, 502)
+
+    def test_discover_models_rejects_missing_key_and_ssrf_url(self) -> None:
+        resp_no_key = self.client.post(
+            "/api/models/discover",
+            json={
+                "provider": {
+                    "type": "openai",
+                    "apiFormat": "openai-compatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "",
+                }
+            },
+        )
+        self.assertEqual(resp_no_key.status_code, 400)
+
+        resp_ssrf = self.client.post(
+            "/api/models/discover",
+            json={
+                "provider": {
+                    "type": "custom-openai",
+                    "apiFormat": "openai-compatible",
+                    "baseUrl": "http://127.0.0.1:8080/v1",
+                    "apiKey": "sk-synthetic-ssrf-1234",
+                }
+            },
+        )
+        self.assertEqual(resp_ssrf.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

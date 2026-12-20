@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   Copy,
   History,
@@ -15,7 +16,12 @@ import type { AIModel, AIProvider, ChatMessage, Conversation } from '../../types
 import { SUGGESTED_PROMPTS } from '../../data/mockData';
 import type { ChatStreamMeta } from '../../services/api';
 import { MAX_UPLOAD_BYTES, formatByteSize } from '../../services/knowledgeEngine';
-import { BizMindPromptBar } from './BizMindPromptBar';
+import {
+  PromptBar,
+  type PromptBarCommand,
+  type PromptBarModel,
+  type PromptBarSource,
+} from './PromptBar';
 import { MarkdownContent } from './MarkdownContent';
 import { ProviderBadge } from '../common/ProviderBadge';
 
@@ -123,6 +129,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
@@ -632,32 +639,113 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               </div>
             )}
 
-            <BizMindPromptBar
-              draft={draft}
-              onDraftChange={(val) => {
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              onChange={(e) => {
+                handleAddFiles(e.target.files);
+                e.target.value = '';
+              }}
+              className="hidden"
+              aria-hidden="true"
+            />
+            {attachmentError && (
+              <p className="mb-2 text-xs text-rose-400">{attachmentError}</p>
+            )}
+            <PromptBar
+              value={draft}
+              onValueChange={(val) => {
                 setDraft(val);
                 if (attachmentError) setAttachmentError(null);
               }}
               attachments={attachments}
-              onAddFiles={handleAddFiles}
-              onRemoveAttachment={(file) =>
-                setAttachments((prev) => prev.filter((a) => a !== file))
+              onAttachmentsChange={setAttachments}
+              placeholder={
+                canSend
+                  ? `Message ${activeModel?.name || 'selected model'}...`
+                  : 'Configure an active provider in AI Providers to send messages...'
               }
-              attachmentError={attachmentError}
-              models={models}
-              providers={providers}
-              selectedModelId={selectedModelId}
-              onSelectModel={onSelectModel}
-              canSend={canSend}
-              canRegenerate={Boolean(activeConversation && activeConversation.messages.length > 0 && canSend)}
-              isGenerating={isGenerating}
-              retryStatus={retryStatus}
-              onSend={() => handleSubmit()}
-              onCancel={onCancelGeneration}
-              onNewConversation={onNewConversation}
-              onRegenerateLast={onRegenerateLast}
-              onOpenKnowledgeBase={onOpenKnowledgeBase}
+              sources={[
+                {
+                  key: 'files',
+                  name: 'Photos & files',
+                  description: 'Attach locally to this prompt',
+                  icon: <Paperclip className="h-[15px] w-[15px]" aria-hidden="true" />,
+                  onSelect: () => fileInputRef.current?.click(),
+                },
+                ...(onOpenKnowledgeBase
+                  ? [
+                      {
+                        key: 'knowledge',
+                        name: 'Knowledge Base',
+                        description: 'Manage session context notes',
+                        icon: <BookOpen className="h-[15px] w-[15px]" aria-hidden="true" />,
+                        onSelect: onOpenKnowledgeBase,
+                      },
+                    ]
+                  : []),
+              ] satisfies PromptBarSource[]}
+              commands={[
+                {
+                  key: 'new',
+                  name: '/new',
+                  description: 'Start a fresh conversation',
+                  onSelect: () => {
+                    onNewConversation();
+                    setDraft('');
+                  },
+                },
+                {
+                  key: 'clear',
+                  name: '/clear',
+                  description: 'Clear the current draft',
+                  onSelect: () => setDraft(''),
+                },
+                ...(activeConversation && activeConversation.messages.length > 0 && canSend
+                  ? [
+                      {
+                        key: 'regenerate',
+                        name: '/regenerate',
+                        description: 'Regenerate the latest assistant reply',
+                        onSelect: () => {
+                          setDraft('');
+                          onRegenerateLast();
+                        },
+                      },
+                    ]
+                  : []),
+              ] satisfies PromptBarCommand[]}
+              models={models.map(
+                (m): PromptBarModel => ({
+                  key: m.id,
+                  name: m.name,
+                  tag: m.providerName,
+                }),
+              )}
+              selectedModelKey={selectedModelId}
+              onModelChange={onSelectModel}
+              efforts={[]}
+              busy={isGenerating}
+              canSendWhenDisabled={canSend}
+              onSend={(text, detail) => {
+                if (!text.trim() || isGenerating || !canSend) return;
+                onSendMessage(text.trim(), detail.attachments);
+              }}
+              onStop={onCancelGeneration}
+              width="100%"
+              background="#19121f"
+              menuBackground="#1f1629"
+              color="#fafafa"
+              sparkColor="#8b35f5"
+              radius={22}
+              maxRows={5}
             />
+            {isGenerating && retryStatus && (
+              <p className="mt-1.5 text-center text-[11px] text-violet-300">
+                {retryStatus}
+              </p>
+            )}
             <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-[#8E89A0]">
               Responses are generated by your selected AI provider and kept only in this browser tab&apos;s sessionStorage (no server database).
             </p>

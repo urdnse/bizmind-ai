@@ -1,0 +1,55 @@
+/* BizMind AI Prompt Bar — adapted from React Bits Prompt Bar styling */
+
+.biz-prompt-bar {
+  background-color: #ffffff;
+  border: 1px solid rgba(109, 40, 217, 0.2);
+  border-radius: 22px;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.biz-prompt-bar:focus-within {
+  border-color: #8b35f5;
+  box-shadow: 0 0 0 3px rgba(139, 53, 245, 0.14);
+}
+
+.dark .biz-prompt-bar {
+  background-color: #19121f;
+  border-color: #382746;
+  box-shadow: 0 12px 32px -18px rgba(8, 5, 16, 0.85);
+}
+
+.dark .biz-prompt-bar:focus-within {
+  border-color: #8b35f5;
+  box-shadow:
+    0 0 0 1px rgba(139, 53, 245, 0.45),
+    0 0 0 4px rgba(139, 53, 245, 0.14),
+    0 16px 40px -20px rgba(8, 5, 16, 0.9);
+}
+
+.biz-prompt-menu {
+  background-color: #ffffff;
+  border: 1px solid rgba(109, 40, 217, 0.2);
+  border-radius: 16px;
+  box-shadow: 0 18px 44px -16px rgba(15, 10, 30, 0.28);
+}
+
+.dark .biz-prompt-menu {
+  background-color: #21172d;
+  border-color: #382746;
+  box-shadow: 0 22px 50px -18px rgba(0, 0, 0, 0.72);
+}
+
+.biz-prompt-textarea {
+  max-height: 120px; /* ~5 lines before scrolling */
+  transition: height 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .biz-prompt-bar,
+  .biz-prompt-textarea {
+    transition: none;
+  }
+}

@@ -1280,6 +1280,7 @@ export default function App() {
               }
               onRetryFailed={handleRetryFailed}
               onDismissFailed={() => setFailedChat(null)}
+              onOpenKnowledgeBase={() => setActiveRoute('knowledge')}
               showCodeLineNumbers={settings.showCodeLineNumbers}
             />
           )}

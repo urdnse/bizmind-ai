@@ -8,14 +8,14 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  Send,
-  Square,
   Trash2,
   X,
 } from 'lucide-react';
 import type { AIModel, AIProvider, ChatMessage, Conversation } from '../../types/bizmind';
 import { SUGGESTED_PROMPTS } from '../../data/mockData';
 import type { ChatStreamMeta } from '../../services/api';
+import { MAX_UPLOAD_BYTES, formatByteSize } from '../../services/knowledgeEngine';
+import { BizMindPromptBar } from './BizMindPromptBar';
 import { MarkdownContent } from './MarkdownContent';
 import { ProviderBadge } from '../common/ProviderBadge';
 
@@ -49,6 +49,7 @@ interface PlaygroundViewProps {
   failedChat?: FailedChatNotice | null;
   onRetryFailed?: () => void;
   onDismissFailed?: () => void;
+  onOpenKnowledgeBase?: () => void;
   showCodeLineNumbers: boolean;
 }
 
@@ -112,15 +113,16 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   failedChat = null,
   onRetryFailed,
   onDismissFailed,
+  onOpenKnowledgeBase,
   showCodeLineNumbers,
 }) => {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
@@ -150,12 +152,22 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
     window.setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).map((f) => f.name);
-    if (files.length > 0) {
-      setAttachments((prev) => [...prev, ...files].slice(0, 4));
+  const handleAddFiles = (fileList: FileList | null) => {
+    setAttachmentError(null);
+    if (!fileList || fileList.length === 0) return;
+    const accepted: string[] = [];
+    let rejectedMsg: string | null = null;
+    for (const file of Array.from(fileList)) {
+      if (file.size > MAX_UPLOAD_BYTES) {
+        rejectedMsg = `"${file.name}" exceeds the ${formatByteSize(MAX_UPLOAD_BYTES)} local limit.`;
+        continue;
+      }
+      accepted.push(file.name);
     }
-    e.target.value = '';
+    if (rejectedMsg) setAttachmentError(rejectedMsg);
+    if (accepted.length > 0) {
+      setAttachments((prev) => Array.from(new Set([...prev, ...accepted])).slice(0, 4));
+    }
   };
 
   const handleCommitRename = async (convId: string) => {
@@ -620,86 +632,32 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               </div>
             )}
 
-            {attachments.length > 0 && (
-              <div className="mb-2 flex flex-wrap gap-2">
-                {attachments.map((file) => (
-                  <span
-                    key={file}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-700 dark:text-violet-200"
-                  >
-                    <Paperclip className="h-3 w-3" aria-hidden="true" />
-                    {file}
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((a) => a !== file))}
-                      aria-label={`Remove attachment ${file}`}
-                      className="hover:text-rose-400"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <div className="biz-surface flex items-end gap-2 rounded-2xl p-2.5 focus-within:border-violet-500">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                onChange={handleFileChange}
-                className="hidden"
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Attach business file"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-violet-500/10 hover:text-slate-900 dark:text-[#A9A3BC] dark:hover:text-white"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-
-              <textarea
-                rows={2}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSubmit();
-                  }
-                }}
-                disabled={isGenerating}
-                placeholder={
-                  canSend
-                    ? `Message ${activeModel?.name || 'selected model'}... (Shift + Enter for new line)`
-                    : 'Configure an active provider in AI Providers to send messages...'
-                }
-                aria-label="Message prompt"
-                className="max-h-36 flex-1 resize-none bg-transparent py-2 text-sm text-slate-950 outline-none placeholder:text-slate-400 disabled:opacity-60 dark:text-white"
-              />
-
-              {isGenerating ? (
-                <button
-                  type="button"
-                  onClick={onCancelGeneration}
-                  aria-label="Cancel generation"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white transition-colors hover:bg-rose-500"
-                >
-                  <Square className="h-4 w-4" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || !canSend}
-                  aria-label="Send message"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white transition-colors hover:bg-violet-500 disabled:opacity-40"
-                >
-                  <Send className="h-4 w-4" />
-                </button>
-              )}
-            </div>
+            <BizMindPromptBar
+              draft={draft}
+              onDraftChange={(val) => {
+                setDraft(val);
+                if (attachmentError) setAttachmentError(null);
+              }}
+              attachments={attachments}
+              onAddFiles={handleAddFiles}
+              onRemoveAttachment={(file) =>
+                setAttachments((prev) => prev.filter((a) => a !== file))
+              }
+              attachmentError={attachmentError}
+              models={models}
+              providers={providers}
+              selectedModelId={selectedModelId}
+              onSelectModel={onSelectModel}
+              canSend={canSend}
+              canRegenerate={Boolean(activeConversation && activeConversation.messages.length > 0 && canSend)}
+              isGenerating={isGenerating}
+              retryStatus={retryStatus}
+              onSend={() => handleSubmit()}
+              onCancel={onCancelGeneration}
+              onNewConversation={onNewConversation}
+              onRegenerateLast={onRegenerateLast}
+              onOpenKnowledgeBase={onOpenKnowledgeBase}
+            />
             <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-[#8E89A0]">
               Responses are generated by your selected AI provider and kept only in this browser tab&apos;s sessionStorage (no server database).
             </p>

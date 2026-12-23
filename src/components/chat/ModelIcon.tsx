@@ -13,7 +13,7 @@ const providers: Partial<Record<ProviderType, string>> = {
 
 export function ModelIcon({ name, provider }: { name: string; provider?: ProviderType }) {
   const src = provider ? providers[provider]
-    : /^(Fable|Opus) /.test(name) ? claude
+    : /^(Fable|Opus|Sonnet) /.test(name) ? claude
     : name.startsWith('GPT ') ? openai
     : name.startsWith('Gemini ') ? gemini : undefined;
   if (!src) {

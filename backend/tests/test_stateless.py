@@ -111,7 +111,10 @@ class StatelessBackendTestCase(unittest.TestCase):
         self.app.config.update(GEMINI_API_KEY="private-test-key", BIZMIND_FREE_AI_MODEL="private-model")
         names = self.client.get("/api/config/public").get_json()["builtInFreeAI"]["models"]
         catalog = self.client.get("/api/models").get_json()["models"]
-        self.assertEqual(len(names), 9)
+        self.assertEqual(len(names), 10)
+        self.assertIn("Opus 5.6", names)
+        self.assertIn("Sonnet 5.6", names)
+        self.assertNotIn("Opus 6.6", names)
         self.assertEqual(names, [model["modelId"] for model in catalog])
         self.assertEqual([m["name"] for m in catalog if m["isDefault"]], ["BizMind Ultra"])
         fake = _FakeAdapter()

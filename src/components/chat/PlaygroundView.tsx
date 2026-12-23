@@ -718,7 +718,13 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                   icon: <ModelIcon name={m.name} provider={m.providerId === 'builtin-free-ai'
                     ? undefined : providers.find(p => p.id === m.providerId)?.type} />,
                   tag: m.providerId === 'builtin-free-ai'
-                    ? m.availability === 'Offline' ? 'Offline' : m.providerName === 'BizMind' ? 'BizMind alias' : m.providerName
+                    ? m.availability === 'Offline'
+                      ? 'Offline'
+                      : m.providerName === 'BizMind'
+                        ? new Set(['GPT 6.3 Astra', 'Opus 5.6', 'Sonnet 5.6']).has(m.name)
+                          ? 'New'
+                          : undefined
+                        : m.providerName
                     : m.providerName,
                 }),
               )}

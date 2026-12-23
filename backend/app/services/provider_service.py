@@ -19,7 +19,7 @@ from .provider_adapters import (
 ULTRA_NAME = "BizMind Ultra"
 BUILTIN_MODELS = (
     ULTRA_NAME,
-    "Fable 5.2", "Opus 6.6", "Opus 5.5",
+    "Fable 5.2", "Opus 5.6", "Opus 5.5", "Sonnet 5.6",
     "GPT 6.3 Astra", "GPT 6.2 Astra",
     "Gemini Neon", "Gemini Carbon", "Gemini Argon",
 )

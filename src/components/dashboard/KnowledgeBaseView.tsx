@@ -191,7 +191,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
             No knowledge entries found
           </h2>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Add a new business note or upload a placeholder document to get started.
+            Add your first note.
           </p>
         </div>
       ) : (

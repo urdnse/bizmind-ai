@@ -30,7 +30,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Settings
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Manage appearance, workspace defaults, chat preferences, and privacy options.
+            Customize your workspace.
           </p>
         </div>
 

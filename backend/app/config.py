@@ -38,6 +38,7 @@ class Config:
 
     # Built-in Free AI (server-only environment variables; optional during dev).
     # Never exposed to the frontend or returned in API responses.
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
     BIZMIND_FREE_AI_PROVIDER: str = os.getenv("BIZMIND_FREE_AI_PROVIDER", "").strip().lower()
     BIZMIND_FREE_AI_MODEL: str = os.getenv("BIZMIND_FREE_AI_MODEL", "").strip()
     BIZMIND_FREE_AI_API_KEY: str = os.getenv("BIZMIND_FREE_AI_API_KEY", "").strip()
@@ -58,6 +59,7 @@ class Config:
 class TestingConfig(Config):
     TESTING: bool = True
     DEBUG: bool = False
+    GEMINI_API_KEY: str = ""
     BIZMIND_FREE_AI_PROVIDER: str = ""
     BIZMIND_FREE_AI_MODEL: str = ""
     BIZMIND_FREE_AI_API_KEY: str = ""

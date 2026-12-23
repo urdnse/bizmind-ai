@@ -109,7 +109,7 @@ export const ModelLibraryView: React.FC<ModelLibraryViewProps> = ({
             Model Library
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Discover, register, and manage models across configured providers. Catalog presence does not imply verified API key access.
+            Manage models and check access.
           </p>
         </div>
 

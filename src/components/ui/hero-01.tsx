@@ -18,7 +18,6 @@ const navigationData: NavigationSection[] = [
   { title: 'Preview', href: '#preview' },
   { title: 'Providers', href: '#providers' },
   { title: 'Features', href: '#features' },
-  { title: 'Solutions', href: '#solutions' },
   { title: 'About us', href: '#about' },
 ];
 
@@ -50,18 +49,20 @@ const brandList: BrandList[] = [
   },
 ];
 
-type HeroProps = { onStart?: () => void; onSignIn?: () => void };
+type HeroProps = { onStart?: () => void };
 
-export default function AgencyHeroSection({ onStart, onSignIn }: HeroProps) {
+export default function AgencyHeroSection({ onStart }: HeroProps) {
   const demo = !onStart;
   return (
     <MotionConfig reducedMotion="user">
-      <div className="agency-hero relative isolate overflow-clip bg-white text-neutral-950 dark:bg-black dark:text-white">
-        <Header onSignIn={onSignIn} navigationData={demo
+      <div className="agency-hero pt-20 bg-white text-neutral-950 dark:bg-black dark:text-white">
+        <Header onStart={onStart} navigationData={demo
           ? ['Home', 'About us', 'Services', 'Team', 'Pricing', 'Awards'].map((title, i) => ({ title, href: '#', isActive: i === 0 }))
           : navigationData} />
-        <HeroSection avatarList={avatarList} onStart={onStart} />
-        <BrandSlider brandList={brandList} demo={demo} />
+        <div className="relative isolate overflow-clip">
+          <HeroSection avatarList={avatarList} onStart={onStart} />
+          {demo && <BrandSlider brandList={brandList} demo />}
+        </div>
       </div>
     </MotionConfig>
   );

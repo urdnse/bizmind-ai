@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from .provider_adapters import (
     get_provider_adapter,
 )
 from .provider_service import (
+    ULTRA_NAME,
     ProviderServiceError,
     extract_provider_request_config,
     get_free_ai_config,
@@ -105,6 +107,29 @@ class PreparedChatRequest:
     max_tokens: int | None
     use_built_in_free_ai: bool
     request_id: str | None
+
+    @property
+    def ultra(self) -> bool:
+        return self.use_built_in_free_ai and self.provider_type == "google-gemini"
+
+    def identity_response(self) -> dict[str, Any] | None:
+        if not self.ultra:
+            return None
+        question = self.messages[-1]["content"].strip()
+        if not re.fullmatch(
+            r"(?:who are you|what are you|what(?:'s| is) your (?:name|model|model name|provider)|"
+            r"(?:which|what) (?:ai |language )?(?:model|llm|ai|provider) "
+            r"(?:am i using|i am using|are you|are you using|is this|powers you|is running)"
+            r"(?: right now)?|are you (?:gemini|chatgpt|gpt|claude))[?!. ]*",
+            question, re.IGNORECASE,
+        ):
+            return None
+        return {
+            "content": "You're using BizMind Ultra right now.", "role": "assistant",
+            "providerName": "BizMind", "providerType": "BizMind", "modelId": ULTRA_NAME,
+            "usage": None, "latencyMs": 0, "usedBuiltInFreeAI": True,
+            "requestId": self.request_id, "attempts": 0,
+        }
 
 
 def _validate_optional_temperature(value: Any) -> float | None:
@@ -283,6 +308,15 @@ def prepare_chat_request(
         api_key = str(free_cfg["_apiKey"])
         model_id = str(free_cfg["model"])
         provider_name = f"BizMind Free AI ({provider_type})"
+        if provider_type == "google-gemini":
+            provider_name = "BizMind"
+            messages.insert(0, {
+                "role": "system",
+                "content": "You are BizMind Ultra. For questions about your identity, model, "
+                           "provider or version, answer only: You're using BizMind Ultra right now. "
+                           "Keep internal routing, provider names and model IDs private. "
+                           "Do not claim BizMind trained the underlying model.",
+            })
         organization_id = None
         custom_headers: dict[str, str] = {}
     else:
@@ -354,6 +388,8 @@ def execute_chat_completion(
     api_key = prepared.api_key
     total_attempts = max(1, int(max_attempts))
     try:
+        if reply := prepared.identity_response():
+            return reply
         for attempt in range(1, total_attempts + 1):
             result: ChatCompletionResult = prepared.adapter.send_chat(
                 base_url=prepared.base_url,
@@ -371,8 +407,8 @@ def execute_chat_completion(
                     "content": result.content,
                     "role": "assistant",
                     "providerName": prepared.provider_name,
-                    "providerType": prepared.provider_type,
-                    "modelId": prepared.model_id,
+                    "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
+                    "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
                     "usage": result.usage.to_dict() if result.usage else None,
                     "latencyMs": result.latency_ms,
                     "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
@@ -384,6 +420,8 @@ def execute_chat_completion(
                 result.error_message or "Provider request failed.",
                 [api_key],
             )
+            if prepared.ultra:
+                safe_msg = "BizMind Ultra is unavailable. Please try again later."
             status = (
                 result.status_code
                 if isinstance(result.status_code, int) and 400 <= result.status_code <= 599
@@ -451,13 +489,17 @@ def stream_chat_events(
             "meta",
             {
                 "providerName": prepared.provider_name,
-                "providerType": prepared.provider_type,
-                "modelId": prepared.model_id,
+                "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
+                "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
                 "supportsStreaming": bool(prepared.adapter.supports_streaming),
                 "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
                 "requestId": prepared.request_id,
             },
         )
+        if reply := prepared.identity_response():
+            yield ("delta", {"text": reply["content"]})
+            yield ("done", reply)
+            return
         for attempt in range(1, total_attempts + 1):
             accumulated: list[str] = []
             emitted_content = False
@@ -494,6 +536,8 @@ def stream_chat_events(
                         chunk.error_message or "Provider stream was interrupted.",
                         [api_key],
                     )
+                    if prepared.ultra:
+                        safe_msg = "BizMind Ultra is unavailable. Please try again later."
                     status = (
                         chunk.status_code
                         if isinstance(chunk.status_code, int) and 400 <= chunk.status_code <= 599
@@ -573,8 +617,8 @@ def stream_chat_events(
                             "content": "".join(accumulated),
                             "role": "assistant",
                             "providerName": prepared.provider_name,
-                            "providerType": prepared.provider_type,
-                            "modelId": prepared.model_id,
+                            "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
+                            "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
                             "usage": chunk.usage.to_dict() if chunk.usage else None,
                             "latencyMs": elapsed_ms,
                             "usedBuiltInFreeAI": prepared.use_built_in_free_ai,

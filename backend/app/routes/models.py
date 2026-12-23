@@ -27,10 +27,10 @@ def list_public_models():
         models.append(
             {
                 "id": f"builtin::{free_ai['provider']}::{free_ai['model']}",
-                "name": f"{free_ai['model']} (Built-in Free AI)",
+                "name": free_ai["model"],
                 "modelId": free_ai["model"],
                 "providerId": "builtin-free-ai",
-                "providerName": f"BizMind Free AI ({free_ai['provider']})",
+                "providerName": free_ai["provider"],
                 "category": "General Purpose",
                 "contextWindow": "Server configured",
                 "capabilities": ["text_generation", "streaming"],

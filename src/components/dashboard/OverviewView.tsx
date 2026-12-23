@@ -74,7 +74,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             Welcome back!
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Your AI workspace is ready. Demonstration metrics are shown across connected providers.
+            Workspace preview · Demo data
           </p>
         </div>
 

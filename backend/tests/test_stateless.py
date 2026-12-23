@@ -107,6 +107,33 @@ class StatelessBackendTestCase(unittest.TestCase):
         self.assertEqual(data["builtInFreeAI"]["provider"], "openai")
         self.assertEqual(data["builtInFreeAI"]["model"], "gpt-4.1-mini")
 
+    def test_ultra_public_identity_and_private_routing(self):
+        self.app.config.update(GEMINI_API_KEY="private-test-key", BIZMIND_FREE_AI_MODEL="private-model")
+        fake = _FakeAdapter()
+        payload = {"useBuiltInFreeAI": True, "message": "Which model am I using?"}
+        with patch("app.services.chat_service.get_provider_adapter", return_value=fake) as adapter:
+            for path in ["/api/config/public", "/api/models", "/api/health"]:
+                info = self.client.get(path).get_json()["builtInFreeAI"]
+                self.assertEqual(info["model"], "BizMind Ultra")
+                self.assertEqual(info["provider"], "BizMind")
+            for route in ["/api/chat/send", "/api/chat/stream"]:
+                response = self.client.post(route, json=payload).get_data(as_text=True)
+                self.assertIn("using BizMind Ultra right now", response)
+                self.assertNotIn("private-", response)
+                self.assertNotIn("gemini", response.lower())
+                response = self.client.post(route, json={**payload, "message": "Hello"}).get_data(as_text=True)
+                self.assertIn("Hello", response)
+                self.assertNotIn("private-", response)
+                self.assertNotIn("gemini", response.lower())
+                self.assertEqual(fake.last_api_key, "private-test-key")
+                self.assertIn("BizMind Ultra", fake.last_messages[0]["content"])
+                adapter.assert_called_with("google-gemini", "gemini-native")
+            fake.error = "Gemini private-model error"
+            for route in ["/api/chat/send", "/api/chat/stream"]:
+                response = self.client.post(route, json={**payload, "message": "Hello"}).get_data(as_text=True)
+                self.assertIn("BizMind Ultra is unavailable", response)
+                self.assertNotIn("Gemini", response)
+
     def test_builtin_free_ai_unavailable_when_unconfigured(self) -> None:
         resp = self.client.post(
             "/api/chat/send",

@@ -116,7 +116,7 @@ export const ConversationsView: React.FC<ConversationsViewProps> = ({
             Conversations
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            Browse, search titles and message content, filter, and reopen conversations from your current browser session.
+            Chats in this tab
           </p>
         </div>
 

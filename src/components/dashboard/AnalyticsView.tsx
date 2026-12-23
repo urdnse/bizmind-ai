@@ -68,7 +68,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ providers, convers
             Usage & Analytics
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-            All displayed figures and trends represent demonstration workspace data.
+            Demo data
           </p>
         </div>
 

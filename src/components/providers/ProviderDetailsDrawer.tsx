@@ -96,7 +96,7 @@ export const ProviderDetailsDrawer: React.FC<ProviderDetailsDrawerProps> = ({
             <div className="py-3.5">
               <dt className="text-xs font-medium text-slate-500 dark:text-[#8E89A0]">API Format</dt>
               <dd className="mt-1 font-mono text-xs text-slate-900 dark:text-white">
-                {provider.apiFormat}
+                {provider.id === 'builtin-free-ai' ? 'Managed by BizMind' : provider.apiFormat}
               </dd>
             </div>
             <div className="py-3.5">

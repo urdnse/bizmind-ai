@@ -129,7 +129,7 @@ function buildModelsFromProviders(providers: AIProvider[]): AIModel[] {
       seen.add(modelId);
       result.push({
         id: `${prov.id}::${modelId}`,
-        name: prov.id === BUILTIN_PROVIDER_ID ? `${modelId} (Built-in Free AI)` : modelId,
+        name: modelId,
         modelId,
         providerId: prov.id,
         providerName: prov.name,
@@ -143,7 +143,7 @@ function buildModelsFromProviders(providers: AIProvider[]): AIModel[] {
               : 'Limited',
         description:
           prov.id === BUILTIN_PROVIDER_ID
-            ? 'Default platform-provided AI model configured via server environment variables.'
+            ? 'Built in. No key required.'
             : `Configured in browser session via ${prov.name} (${prov.apiFormat}).`,
         speedTier: 'Fast',
         isDefault: prov.isDefault && modelId === prov.defaultModelId,
@@ -221,11 +221,11 @@ export default function App() {
     if (builtInFreeAI.available && builtInFreeAI.model && builtInFreeAI.provider) {
       const builtInEntry: AIProvider = {
         id: BUILTIN_PROVIDER_ID,
-        name: `BizMind Free AI (${builtInFreeAI.provider})`,
-        type: (builtInFreeAI.provider as AIProvider['type']) || 'custom-openai',
-        category: 'Built-in Free AI (Server Managed)',
+        name: builtInFreeAI.provider,
+        type: builtInFreeAI.provider === 'BizMind' ? 'custom-openai' : builtInFreeAI.provider as AIProvider['type'],
+        category: 'Built-in',
         apiFormat: (builtInFreeAI.apiFormat as AIProvider['apiFormat']) || 'openai-compatible',
-        baseUrl: 'Managed via Vercel environment variables',
+        baseUrl: 'Managed by BizMind',
         apiKey: '',
         hasApiKey: true,
         defaultModelId: builtInFreeAI.model,
@@ -238,7 +238,7 @@ export default function App() {
           (e) => e.providerId === BUILTIN_PROVIDER_ID && e.requestType === 'chat',
         ).length,
         isDefault: !userProviders.some((p) => p.isDefault),
-        notes: 'Uses the server-only environment variable. No API key is sent to or stored in the browser.',
+        notes: 'No personal API key required.',
       };
       return [builtInEntry, ...list];
     }
@@ -1129,7 +1129,7 @@ export default function App() {
       if (!parsed) {
         pushToast(
           'No AI model selected',
-          'Configure a BYOK provider or enable the built-in Free AI environment variable.',
+          'Choose an available model.',
           'error',
         );
         return;

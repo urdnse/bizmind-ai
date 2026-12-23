@@ -25,14 +25,23 @@ export function HeroButton({ label, onClick, large = false }: {
   );
 }
 
-export default function Header({ navigationData, onSignIn }: {
+export default function Header({ navigationData, onStart }: {
   navigationData: NavigationSection[];
-  onSignIn?: () => void;
+  onStart?: () => void;
 }) {
   const [sticky, setSticky] = useState(false);
+  const [active, setActive] = useState('#home');
   const menu = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const onScroll = () => setSticky(window.scrollY >= 50);
+    const onScroll = () => {
+      setSticky(window.scrollY >= 50);
+      const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+      const current = [...navigationData].reverse().find(({ href }) => {
+        const section = document.getElementById(href.slice(1));
+        return section && (atEnd || section.getBoundingClientRect().top <= 100);
+      });
+      setActive(current?.href ?? '#home');
+    };
     const desktop = window.matchMedia('(min-width: 64rem)');
     const close = () => menu.current?.close();
     onScroll();
@@ -42,26 +51,26 @@ export default function Header({ navigationData, onSignIn }: {
       window.removeEventListener('scroll', onScroll);
       desktop.removeEventListener('change', close);
     };
-  }, []);
+  }, [navigationData]);
 
   const links = navigationData.map(item => (
-    <a key={item.title} href={item.href} onClick={() => menu.current?.close()}
+    <a key={item.title} href={item.href} aria-current={active === item.href ? 'location' : undefined} onClick={() => menu.current?.close()}
       className={cn('rounded-full py-2 text-2xl font-medium text-neutral-600 hover:text-black lg:px-4 lg:text-sm lg:hover:bg-white dark:text-neutral-400 dark:hover:text-white lg:dark:hover:bg-black',
-        item.isActive && 'text-black lg:bg-white dark:text-white lg:dark:bg-black')}>
+        (item.href === '#' ? item.isActive : active === item.href) && 'text-black lg:bg-white dark:text-white lg:dark:bg-black')}>
       {item.title}
     </a>
   ));
-  const action = <HeroButton label={onSignIn ? 'Sign in' : "Let's Collaborate"} onClick={() => {
+  const action = <HeroButton label="Get Started" onClick={() => {
     menu.current?.close();
-    onSignIn?.();
+    onStart?.();
   }} />;
 
   return (
     <motion.header initial={{ opacity: 0, y: -32 }} animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.7, ease: 'easeInOut' }}
-      className="sticky top-0 z-40 flex h-20 items-center justify-center px-4">
+      className="fixed inset-x-0 top-0 z-40 flex h-20 items-center justify-center px-4">
       <div className={cn('flex w-full max-w-6xl items-center justify-between gap-4 transition-all duration-500',
-        sticky && 'rounded-full border border-neutral-500/20 bg-white/70 p-2.5 shadow-xl backdrop-blur-lg dark:bg-black/70')}>
+        sticky && 'rounded-full border border-neutral-500/20 bg-white/70 p-2.5 shadow-xl backdrop-blur-lg dark:bg-black/95')}>
         <a href="#home"><BrandMark /></a>
         <nav className="hidden rounded-full bg-neutral-100 p-0.5 lg:flex dark:bg-neutral-900">{links}</nav>
         <div className="hidden lg:block">{action}</div>

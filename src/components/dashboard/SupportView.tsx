@@ -8,18 +8,9 @@ interface SupportViewProps {
 }
 
 const FAQS = [
-  {
-    q: 'How do custom OpenAI-compatible endpoints work?',
-    a: 'Supply a display name, your gateway base URL (for example https://proxy.example.com/v1), a placeholder key, model identifier, and any required custom JSON headers. BizMind AI separates API format metadata so non-OpenAI schemas remain clearly documented.',
-  },
-  {
-    q: 'Are real API calls made from this preview?',
-    a: 'No. This frontend-only demonstration runs entirely with mock data, simulated connection checks, and local assistant responses. Never enter real production API keys.',
-  },
-  {
-    q: 'Can I switch models without losing conversation context?',
-    a: 'Yes. Inside the AI Playground, change the model selector at the top bar at any time and continue prompting within the same conversation thread.',
-  },
+  { q: 'Do I need an API key?', a: 'BizMind Ultra uses a server key. Other providers need your own key.' },
+  { q: 'Where do my prompts go?', a: 'The server forwards them to your selected AI service. Avoid sending secrets.' },
+  { q: 'Can I switch models?', a: 'Yes. Select a model above the chat to continue the conversation.' },
 ];
 
 export const SupportView: React.FC<SupportViewProps> = ({ onNavigate, onSendFeedback }) => {
@@ -47,7 +38,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ onNavigate, onSendFeed
           Help & Support
         </h1>
         <p className="mt-1.5 text-sm text-slate-600 dark:text-[#B4B0C2]">
-          Setup guides, custom endpoint documentation, and demonstration workspace support.
+          Setup and troubleshooting
         </p>
       </div>
 

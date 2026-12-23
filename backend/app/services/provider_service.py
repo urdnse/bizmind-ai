@@ -16,6 +16,8 @@ from .provider_adapters import (
     get_provider_adapter,
 )
 
+ULTRA_NAME = "BizMind Ultra"
+
 ALLOWED_PROVIDER_TYPES = (
     "google-gemini",
     "openai",
@@ -73,6 +75,12 @@ def get_free_ai_config() -> dict[str, Any]:
     api_key = str(current_app.config.get("BIZMIND_FREE_AI_API_KEY") or "").strip()
     base_url = str(current_app.config.get("BIZMIND_FREE_AI_BASE_URL") or "").strip().rstrip("/")
 
+    gemini_key = current_app.config.get("GEMINI_API_KEY")
+    if gemini_key:
+        provider_type, api_key, base_url = "google-gemini", gemini_key, ""
+    if provider_type == "google-gemini":
+        model_id = model_id or "gemini-3.5-flash-lite"
+
     configured = bool(provider_type and model_id and api_key and provider_type in ALLOWED_PROVIDER_TYPES)
     resolved_format = DEFAULT_FORMAT_BY_TYPE.get(provider_type, "openai-compatible")
     resolved_base_url = base_url or PROVIDER_DEFAULT_BASE_URLS.get(provider_type, "")
@@ -90,6 +98,8 @@ def get_free_ai_config() -> dict[str, Any]:
 def get_public_free_ai_info() -> dict[str, Any]:
     """Return safe, key-free built-in Free AI status for frontend discovery."""
     cfg = get_free_ai_config()
+    if cfg["provider"] == "google-gemini":
+        return {"available": True, "provider": "BizMind", "model": ULTRA_NAME, "apiFormat": None}
     return {
         "available": bool(cfg["available"]),
         "provider": cfg["provider"],

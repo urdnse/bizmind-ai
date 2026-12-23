@@ -21,7 +21,7 @@ export default function HeroSection({ avatarList, onStart }: {
 
   return (
     <section className="relative px-4 pt-6 pb-6 md:pt-20 md:pb-10">
-      <div aria-hidden className="absolute inset-x-0 top-24 -z-10 h-full rounded-full bg-linear-to-r from-sky-100 via-white to-amber-100 blur-3xl dark:from-slate-800 dark:via-black dark:to-stone-700" />
+      <div aria-hidden className="absolute inset-x-0 top-24 -z-10 h-full rounded-full bg-linear-to-r from-sky-100 via-white to-amber-100 blur-3xl dark:from-neutral-900 dark:via-black dark:to-neutral-900" />
       <div className="mx-auto flex max-w-5xl flex-col items-center gap-8">
         <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
           <motion.h1 {...reveal(0)} className="text-5xl leading-14 font-medium tracking-tight text-balance md:text-7xl md:leading-20 lg:text-8xl lg:leading-24">
@@ -29,7 +29,7 @@ export default function HeroSection({ avatarList, onStart }: {
               <>Building bold brands with <em>thoughtful design</em></>}
           </motion.h1>
           <motion.p {...reveal(0.1)} className="max-w-2xl text-base text-pretty text-neutral-600 dark:text-neutral-400">
-            {onStart ? 'Connect your AI providers, switch models mid-conversation, and bring your business documents into the chat with BizMind AI.' :
+            {onStart ? 'Chat with BizMind Ultra or connect your own models.' :
               "At shadcn space, we help small startups tackle the world's biggest challenges with tailored solutions, guiding you from strategy to success in a competitive market."}
           </motion.p>
         </div>

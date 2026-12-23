@@ -1,0 +1,26 @@
+.agency-hero, .agency-hero h1 {
+  font-family: "Inter Variable", sans-serif;
+}
+
+.agency-hero h1 em {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+}
+
+@keyframes agency-marquee {
+  to { transform: translateX(-100%); }
+}
+
+.agency-logos {
+  animation: agency-marquee 20s linear infinite;
+}
+
+.agency-track:hover .agency-logos {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agency-logos { animation: none; }
+  .agency-track { overflow-x: auto; }
+  .agency-logos[aria-hidden] { display: none; }
+}

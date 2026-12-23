@@ -180,9 +180,6 @@ export interface ToastNotice {
 export interface AppSettings {
   theme: 'dark' | 'light';
   workspaceName: string;
-  userName: string;
-  userRole: string;
-  userEmail: string;
   defaultProviderId: string;
   defaultModelId: string;
   streamResponses: boolean;

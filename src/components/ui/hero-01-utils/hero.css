@@ -24,3 +24,10 @@
   .agency-track { overflow-x: auto; }
   .agency-logos[aria-hidden] { display: none; }
 }
+
+.hero-waves {
+  opacity: 0.58;
+  mask-image: linear-gradient(transparent, black 15%, black 72%, transparent),
+    radial-gradient(ellipse 48% 65% at center, #0002 30%, black);
+  mask-composite: intersect;
+}

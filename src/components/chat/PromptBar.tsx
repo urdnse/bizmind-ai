@@ -78,7 +78,7 @@ export interface PromptBarProps {
   onSend?: (text: string, detail: PromptBarSendDetail) => void;
   onStop?: () => void;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
-  onDictate?: () => string | void | Promise<string | void>;
+  onDictate?: (signal: AbortSignal) => string | void | Promise<string | void>;
   background?: string;
   color?: string;
   menuBackground?: string;
@@ -247,12 +247,12 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   onStop,
   onAttach,
   onDictate,
-  background = '#19121f',
+  background = '#19191b',
   color = '#fafafa',
-  menuBackground = '#1f1629',
-  sparkColor = '#8b35f5',
+  menuBackground = '#19191b',
+  sparkColor = '#905bff',
   sparkBoost = 1,
-  width = '100%',
+  width = 448,
   radius = 22,
   maxRows = 5,
   morphDuration = 240,
@@ -269,7 +269,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const charge = useRef(0);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const lastOpen = useRef<string | null>(null);
-  const dictation = useRef(0);
+  const dictation = useRef<AbortController | null>(null);
   const latest = useRef<Latest>({});
   latest.current = { onSend, onStop, onAttach, onDictate, onEffortChange, onModelChange };
 
@@ -406,7 +406,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
   useEffect(
     () => () => {
-      dictation.current += 1;
+      dictation.current?.abort();
     },
     [],
   );
@@ -560,6 +560,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
   const send = () => {
     if (!canSend || busy) return;
+    dictation.current?.abort();
+    setListening(false);
     latest.current.onSend?.(draft.trim(), { attachments, model, effort: level });
     setDraft('');
     setAttachments([]);
@@ -572,21 +574,25 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     closeMenus();
     setDismissed(true);
     if (listening) {
-      dictation.current += 1;
+      dictation.current?.abort();
       setListening(false);
       return;
     }
-    const seq = ++dictation.current;
+    const controller = new AbortController();
+    dictation.current = controller;
     setListening(true);
-    Promise.resolve(latest.current.onDictate?.()).then(
+    Promise.resolve(latest.current.onDictate?.(controller.signal)).then(
       (text) => {
-        if (seq !== dictation.current) return;
+        if (controller.signal.aborted) return;
         setListening(false);
-        if (text) setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text));
+        if (text) {
+          const value = inputRef.current?.value.trimEnd();
+          setDraft(value ? `${value} ${text}` : text);
+        }
         focusInput();
       },
       () => {
-        if (seq === dictation.current) setListening(false);
+        if (!controller.signal.aborted) setListening(false);
       },
     );
   };

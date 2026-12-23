@@ -195,7 +195,6 @@ export interface ChatStreamHandlers {
   onMeta?: (meta: ChatStreamMeta) => void;
   onStatus?: (status: ChatStreamStatus) => void;
   onDelta?: (text: string) => void;
-  onDone?: (payload: ChatCompletionResponse) => void;
 }
 
 export interface KnowledgeSearchMatch {
@@ -219,7 +218,7 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 export function toStatelessProviderConfig(provider: AIProvider): StatelessProviderConfig {
   return {
@@ -454,7 +453,7 @@ export async function streamChatMessage(
   payload: ChatRequestPayload,
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<ChatCompletionResponse> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -502,7 +501,6 @@ export async function streamChatMessage(
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  let receivedDone = false;
 
   const processBlock = (rawBlock: string) => {
     const normalized = rawBlock.replace(/\r\n/g, '\n').trim();
@@ -540,8 +538,7 @@ export async function streamChatMessage(
       const status = typeof parsed.statusCode === 'number' ? parsed.statusCode : 502;
       throw new ApiError(msg, status);
     } else if (eventName === 'done') {
-      receivedDone = true;
-      handlers.onDone?.(parsed as unknown as ChatCompletionResponse);
+      return parsed as unknown as ChatCompletionResponse;
     }
   };
 
@@ -554,19 +551,19 @@ export async function streamChatMessage(
       const blocks = normalized.split('\n\n');
       buffer = blocks.pop() || '';
       for (const block of blocks) {
-        processBlock(block);
+        // The first done event completes the turn, even if the server keeps HTTP open.
+        const completion = processBlock(block);
+        if (completion) return completion;
       }
     }
-    if (buffer.trim()) {
-      processBlock(buffer);
-    }
-    if (!receivedDone) {
-      throw new ApiError(
-        'Streaming connection closed before completion. Partial response was discarded.',
-        502,
-      );
-    }
+    const completion = processBlock(buffer + decoder.decode());
+    if (completion) return completion;
+    throw new ApiError(
+      'Streaming connection closed before completion. Partial response was discarded.',
+      502,
+    );
   } finally {
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

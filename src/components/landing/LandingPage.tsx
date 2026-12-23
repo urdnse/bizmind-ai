@@ -33,8 +33,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
         <section id="preview" aria-label="Workspace preview" className="px-4 pb-12 pt-4">
           <div className="mx-auto max-w-5xl">
           {/* Interactive Workspace Preview Frame */}
-          <div className="biz-card-rim relative z-10 overflow-hidden rounded-3xl border border-violet-300/20 bg-neutral-950 shadow-[0_32px_90px_rgba(4,2,12,0.85)] backdrop-blur-xl">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-400/15 bg-neutral-950 px-5 py-3.5">
+          <div className="biz-card-rim relative z-10 overflow-hidden rounded-3xl border border-white/15 bg-neutral-950 shadow-[0_32px_90px_rgba(4,2,12,0.85)] backdrop-blur-xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-neutral-950 px-5 py-3.5">
               <div className="flex items-center gap-2.5">
                 <BrandMark compact />
                 <span className="text-sm font-medium text-white">BizMind Workspace</span>
@@ -79,7 +79,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
                       </button>
                     </div>
 
-                    <div className="flex h-44 items-end justify-between gap-2.5 rounded-2xl border border-violet-400/15 bg-neutral-900/90 p-5">
+                    <div className="flex h-44 items-end justify-between gap-2.5 rounded-2xl border border-white/10 bg-neutral-900/90 p-5">
                       {[36, 48, 42, 68, 59, 92, 64, 52, 74, 80].map((val, idx) => (
                         <div key={idx} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
                           <div
@@ -96,7 +96,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
                   </div>
 
                   <div className="flex flex-col justify-between gap-4 lg:col-span-4">
-                    <div className="rounded-2xl border border-violet-400/15 bg-neutral-900/90 p-5">
+                    <div className="rounded-2xl border border-white/10 bg-neutral-900/90 p-5">
                       <div className="text-xs text-[#A1A1AA]">Connected Providers</div>
                       <div className="mt-1 font-display text-3xl font-bold text-white tabular-nums">3 Active</div>
                       <div className="mt-4 space-y-2.5">
@@ -135,7 +135,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
                     { name: 'OpenRouter', format: 'OpenAI-Compatible', status: 'Connected', models: 'claude-3.7-sonnet, deepseek-r1', type: 'openrouter' as const },
                     { name: 'Northstar Private Gateway', format: 'Custom Endpoint', status: 'Needs Check', models: 'northstar-ops-70b', type: 'custom-openai' as const },
                   ].map((p) => (
-                    <div key={p.name} className="rounded-2xl border border-violet-400/15 bg-neutral-900/90 p-5">
+                    <div key={p.name} className="rounded-2xl border border-white/10 bg-neutral-900/90 p-5">
                       <div className="flex items-center justify-between">
                         <ProviderBadge type={p.type} />
                         <span className="text-xs font-medium text-violet-300">{p.status}</span>
@@ -175,7 +175,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
                   <div className="ml-auto max-w-xl rounded-2xl bg-violet-600/25 px-4 py-3 text-sm text-white">
                     How can we reach logistics teams?
                   </div>
-                  <div className="max-w-2xl rounded-2xl border border-violet-400/15 bg-neutral-900 px-5 py-4 text-sm leading-relaxed text-[#CFCBE0]">
+                  <div className="max-w-2xl rounded-2xl border border-white/10 bg-neutral-900 px-5 py-4 text-sm leading-relaxed text-[#CFCBE0]">
                     <div className="mb-1.5 font-medium text-white">BizMind AI · Strategy Outline</div>
                     Offer a six-week pilot. Track how much time each team saves on invoices.
                   </div>
@@ -207,7 +207,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
             ] as const).map(([Icon, title, text, route]) => (
               <button key={route} onClick={() => onEnterDashboard(route)}
                 className="rounded-2xl border border-white/10 bg-neutral-950 p-6 text-left hover:border-white/40">
-                <div className="flex justify-between"><Icon /><ArrowRight size={18} /></div>
+                <div className="flex justify-between"><Icon className="text-violet-300" /><ArrowRight size={18} /></div>
                 <h3 className="mt-8 text-lg font-semibold">{title}</h3>
                 <p className="mt-1 text-sm text-neutral-400">{text}</p>
               </button>
@@ -216,7 +216,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterDashboard }) =>
         </section>
         <section id="about" className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-6 border-t border-white/15 px-5 py-16">
           <div>
-            <h2 className="text-sm text-neutral-400">About BizMind AI</h2>
+            <h2 className="text-sm text-violet-300">About BizMind AI</h2>
             <p className="mt-3 text-2xl font-semibold">Developed by Deepanshu Yadav</p>
             <p className="mt-1 text-neutral-400">Founder of BringX Digital Agency</p>
           </div>

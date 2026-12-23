@@ -1,6 +1,9 @@
+import { lazy, Suspense } from 'react';
 import { motion } from 'framer-motion';
 import { Star } from 'lucide-react';
 import { HeroButton } from './header';
+
+const HeroWaves = lazy(() => import('./HeroWaves'));
 
 export type AvatarList = { image: string };
 
@@ -21,7 +24,12 @@ export default function HeroSection({ avatarList, onStart }: {
 
   return (
     <section className="relative px-4 pt-6 pb-6 md:pt-20 md:pb-10">
-      <div aria-hidden className="absolute inset-x-0 top-24 -z-10 h-full rounded-full bg-linear-to-r from-sky-100 via-white to-amber-100 blur-3xl dark:from-neutral-900 dark:via-black dark:to-neutral-900" />
+      <div aria-hidden className="absolute inset-x-0 top-24 -z-10 h-full [mask-image:linear-gradient(black_55%,transparent_80%)] rounded-full bg-linear-to-r from-sky-100 via-white to-amber-100 blur-3xl dark:from-slate-800 dark:via-black dark:to-stone-700" />
+      {onStart && (
+        <Suspense fallback={null}>
+          <HeroWaves />
+        </Suspense>
+      )}
       <div className="mx-auto flex max-w-5xl flex-col items-center gap-8">
         <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
           <motion.h1 {...reveal(0)} className="text-5xl leading-14 font-medium tracking-tight text-balance md:text-7xl md:leading-20 lg:text-8xl lg:leading-24">

@@ -45,65 +45,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* General Preferences */}
       <section className="biz-surface rounded-2xl p-6 space-y-5">
-        <div>
-          <h2 className="font-display text-lg font-semibold text-slate-950 dark:text-white">
-            General Preferences
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-[#A1A1AA]">
-            Profile and organization identity displayed across the workspace
-          </p>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="set-workspace" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
-              Workspace Name
-            </label>
-            <input
-              id="set-workspace"
-              type="text"
-              value={settings.workspaceName}
-              onChange={(e) => onUpdateSettings({ workspaceName: e.target.value })}
-              className="mt-1.5 w-full rounded-xl border border-violet-400/20 bg-[var(--bg-secondary)] px-3.5 py-2.5 text-sm text-slate-950 outline-none focus:border-violet-500 dark:text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-name" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
-              Display Name
-            </label>
-            <input
-              id="set-name"
-              type="text"
-              value={settings.userName}
-              onChange={(e) => onUpdateSettings({ userName: e.target.value })}
-              className="mt-1.5 w-full rounded-xl border border-violet-400/20 bg-[var(--bg-secondary)] px-3.5 py-2.5 text-sm text-slate-950 outline-none focus:border-violet-500 dark:text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-role" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
-              Role
-            </label>
-            <input
-              id="set-role"
-              type="text"
-              value={settings.userRole}
-              onChange={(e) => onUpdateSettings({ userRole: e.target.value })}
-              className="mt-1.5 w-full rounded-xl border border-violet-400/20 bg-[var(--bg-secondary)] px-3.5 py-2.5 text-sm text-slate-950 outline-none focus:border-violet-500 dark:text-white"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-email" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
-              Email
-            </label>
-            <input
-              id="set-email"
-              type="email"
-              value={settings.userEmail}
-              onChange={(e) => onUpdateSettings({ userEmail: e.target.value })}
-              className="mt-1.5 w-full rounded-xl border border-violet-400/20 bg-[var(--bg-secondary)] px-3.5 py-2.5 text-sm text-slate-950 outline-none focus:border-violet-500 dark:text-white"
-            />
-          </div>
-        </div>
+        <label htmlFor="set-workspace" className="block text-xs font-semibold text-slate-700 dark:text-[#CFCBE0]">
+          Workspace Name
+        </label>
+        <input
+          id="set-workspace"
+          type="text"
+          value={settings.workspaceName}
+          onChange={(e) => onUpdateSettings({ workspaceName: e.target.value })}
+          className="mt-1.5 w-full rounded-xl border border-violet-400/20 bg-[var(--bg-secondary)] px-3.5 py-2.5 text-sm text-slate-950 outline-none focus:border-violet-500 dark:text-white"
+        />
       </section>
 
       {/* Appearance */}

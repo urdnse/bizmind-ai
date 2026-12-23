@@ -18,9 +18,9 @@
 }
 
 .dark {
-  --bg-primary: #000000;
-  --bg-secondary: #0a0a0a;
-  --bg-card: #141414;
+  --bg-primary: #080611;
+  --bg-secondary: #0D091A;
+  --bg-card: #130D24;
   --bg-elevated: #1B1230;
   --border-subtle: rgba(167, 139, 250, 0.16);
   --border-strong: rgba(167, 139, 250, 0.34);
@@ -40,7 +40,6 @@
 }
 
 html {
-  filter: grayscale(1);
   scroll-padding-top: 5rem;
   scroll-behavior: smooth;
   font-family: var(--font-sans);

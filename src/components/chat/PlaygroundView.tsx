@@ -22,6 +22,8 @@ import {
   type PromptBarModel,
   type PromptBarSource,
 } from './PromptBar';
+import { dictate } from './dictate';
+import LatticeLoader from './LatticeLoader';
 import { MarkdownContent } from './MarkdownContent';
 import { ProviderBadge } from '../common/ProviderBadge';
 
@@ -41,7 +43,7 @@ interface PlaygroundViewProps {
   providers: AIProvider[];
   selectedModelId: string;
   onSelectModel: (modelId: string) => void;
-  onSendMessage: (content: string, attachments: string[]) => void;
+  onSendMessage: (content: string, attachments: string[], effort?: string) => void;
   onCancelGeneration: () => void;
   onRegenerateLast: () => void;
   isGenerating: boolean;
@@ -568,35 +570,20 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                 </div>
               )}
 
-              {isGenerating && (
+              {isGenerating && !streamingDraft && (
+                <div className="flex items-center py-3 text-slate-900 dark:text-neutral-100">
+                  <LatticeLoader label="Thinking" pattern="orbit" grid={3} shape="round" showTimer />
+                </div>
+              )}
+              {isGenerating && streamingDraft && (
                 <div className="flex flex-col items-start">
                   <div className="mb-1.5 text-[11px] text-slate-500 dark:text-[#8E89A0]">
                     {streamingMeta?.modelName || activeModel?.name || 'AI Provider'}
-                    {streamingMeta?.providerName ? ` · ${streamingMeta.providerName}` : ''} ·{' '}
-                    {streamingDraft
-                      ? 'Streaming response...'
-                      : retryStatus || 'Generating response...'}
+                    {streamingMeta?.providerName ? ` · ${streamingMeta.providerName}` : ''} · Streaming response...
                   </div>
-                  {streamingDraft ? (
-                    <div className="biz-surface w-full max-w-[92%] rounded-2xl px-5 py-4 text-slate-900 dark:text-[#E5E2F0] sm:max-w-[85%]">
-                      <MarkdownContent
-                        content={streamingDraft}
-                        showLineNumbers={showCodeLineNumbers}
-                      />
-                    </div>
-                  ) : (
-                    <div className="biz-surface flex items-center gap-2 rounded-2xl px-5 py-4">
-                      <span className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft" />
-                      <span
-                        className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft"
-                        style={{ animationDelay: '0.2s' }}
-                      />
-                      <span
-                        className="h-2 w-2 rounded-full bg-violet-400 animate-pulse-soft"
-                        style={{ animationDelay: '0.4s' }}
-                      />
-                    </div>
-                  )}
+                  <div className="biz-surface w-full max-w-[92%] rounded-2xl px-5 py-4 text-slate-900 dark:text-[#E5E2F0] sm:max-w-[85%]">
+                    <MarkdownContent content={streamingDraft} showLineNumbers={showCodeLineNumbers} />
+                  </div>
                 </div>
               )}
               <div ref={endRef} />
@@ -661,11 +648,15 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               }}
               attachments={attachments}
               onAttachmentsChange={setAttachments}
-              placeholder={
-                canSend
-                  ? `Message ${activeModel?.name || 'selected model'}...`
-                  : 'No model available'
-              }
+              placeholder="Ask anything"
+              onDictate={async signal => {
+                setAttachmentError(null);
+                try {
+                  return await dictate(signal);
+                } catch (error) {
+                  if (!signal.aborted) setAttachmentError(error instanceof Error ? error.message : 'Dictation unavailable.');
+                }
+              }}
               sources={[
                 {
                   key: 'files',
@@ -716,7 +707,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                     ]
                   : []),
               ] satisfies PromptBarCommand[]}
-              models={models.map(
+              models={!models.length ? [{ key: '', name: 'No model', tag: 'Offline' }] : models.map(
                 (m): PromptBarModel => ({
                   key: m.id,
                   name: m.name,
@@ -725,21 +716,15 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               )}
               selectedModelKey={selectedModelId}
               onModelChange={onSelectModel}
-              efforts={[]}
+              efforts={['Low', 'Medium', 'High', 'Extra', 'Max']}
+              defaultEffort="High"
               busy={isGenerating}
               canSendWhenDisabled={canSend}
               onSend={(text, detail) => {
                 if (!text.trim() || isGenerating || !canSend) return;
-                onSendMessage(text.trim(), detail.attachments);
+                onSendMessage(text.trim(), detail.attachments, detail.effort);
               }}
               onStop={onCancelGeneration}
-              width="100%"
-              background="#19121f"
-              menuBackground="#1f1629"
-              color="#fafafa"
-              sparkColor="#8b35f5"
-              radius={22}
-              maxRows={5}
             />
             {isGenerating && retryStatus && (
               <p className="mt-1.5 text-center text-[11px] text-violet-300">

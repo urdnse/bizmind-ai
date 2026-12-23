@@ -840,24 +840,6 @@ export default function App() {
     setPendingDelete(null);
   }, [activeConversationId, inspectedProviderId, pendingDelete, pushToast]);
 
-  const handleResetSession = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    const fresh = resetSessionState();
-    setUserProviders(fresh.providers);
-    setCustomModels(fresh.models);
-    setConversations(fresh.conversations);
-    setActiveConversationId(fresh.activeConversationId);
-    setKnowledgeEntries(fresh.knowledgeEntries);
-    setSettings({ ...DEFAULT_SETTINGS });
-    setUsageEvents([]);
-    setSelectedModelId('');
-    setFailedChat(null);
-    pushToast('Session reset', 'All temporary browser session data has been cleared.');
-  }, [pushToast]);
-
   const handleCancelGeneration = useCallback(() => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -870,6 +852,21 @@ export default function App() {
     setPendingUserPrompt(null);
   }, []);
 
+  const handleResetSession = useCallback(() => {
+    handleCancelGeneration();
+    const fresh = resetSessionState();
+    setUserProviders(fresh.providers);
+    setCustomModels(fresh.models);
+    setConversations(fresh.conversations);
+    setActiveConversationId(fresh.activeConversationId);
+    setKnowledgeEntries(fresh.knowledgeEntries);
+    setSettings({ ...DEFAULT_SETTINGS });
+    setUsageEvents([]);
+    setSelectedModelId('');
+    setFailedChat(null);
+    pushToast('Session reset', 'All temporary browser session data has been cleared.');
+  }, [handleCancelGeneration, pushToast]);
+
   const executeChat = useCallback(
     async (opts: {
       conversationId: string | null;
@@ -877,7 +874,9 @@ export default function App() {
       modelId: string;
       message?: string;
       isRegenerate: boolean;
+      effort?: string;
     }) => {
+      if (abortControllerRef.current) return;
       const provider = providers.find((p) => p.id === opts.providerId);
       if (!provider) {
         pushToast('Provider unavailable', 'Select a configured AI provider first.', 'error');
@@ -910,6 +909,8 @@ export default function App() {
         kbContext = formatKnowledgeContextForPrompt(matched);
       }
 
+      // Scale the workspace response budget without sending provider-specific reasoning options.
+      const effortScale: Record<string, number> = { Low: 0.5, Medium: 0.75, High: 1, Extra: 1.5, Max: 2 };
       const maxTokensMap = { Concise: 600, Balanced: 1400, Detailed: 2800 };
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -928,7 +929,7 @@ export default function App() {
         messages: historyMsgs,
         knowledgeContext: kbContext || undefined,
         temperature: settings.temperature,
-        maxTokens: maxTokensMap[settings.responseLength],
+        maxTokens: Math.round(maxTokensMap[settings.responseLength] * (effortScale[opts.effort ?? 'High'] ?? 1)),
         regenerate: opts.isRegenerate,
         requestId: makeId('req'),
       };
@@ -1050,7 +1051,7 @@ export default function App() {
       try {
         if (settings.streamResponses) {
           let streamedContent = '';
-          await streamChatMessage(
+          const done = await streamChatMessage(
             opts.isRegenerate ? '/api/chat/regenerate' : '/api/chat/stream',
             requestPayload,
             {
@@ -1063,21 +1064,17 @@ export default function App() {
                 streamedContent += text;
                 setStreamingDraft(streamedContent);
               },
-              onDone: (done) => {
-                applyCompletedMessage({
-                  content: done.content || streamedContent,
-                  usage: done.usage,
-                  latencyMs: done.latencyMs,
-                });
-              },
             },
             controller.signal,
           );
+          if (!controller.signal.aborted) {
+            applyCompletedMessage({ ...done, content: done.content || streamedContent });
+          }
         } else {
           const res = opts.isRegenerate
             ? await regenerateChatMessage(requestPayload, controller.signal)
             : await sendChatMessage(requestPayload, controller.signal);
-          applyCompletedMessage(res);
+          if (!controller.signal.aborted) applyCompletedMessage(res);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1102,12 +1099,14 @@ export default function App() {
         });
         pushToast('Chat error', message, 'error');
       } finally {
-        setIsGenerating(false);
-        setStreamingDraft('');
-        setStreamingMeta(null);
-        setRetryStatus(null);
-        setPendingUserPrompt(null);
-        abortControllerRef.current = null;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsGenerating(false);
+          setStreamingDraft('');
+          setStreamingMeta(null);
+          setRetryStatus(null);
+          setPendingUserPrompt(null);
+        }
       }
     },
     [
@@ -1124,7 +1123,7 @@ export default function App() {
   );
 
   const handleSendMessage = useCallback(
-    (content: string) => {
+    (content: string, _attachments: string[], effort?: string) => {
       const parsed = parsePlaygroundModelKey(selectedModelId);
       if (!parsed) {
         pushToast(
@@ -1139,6 +1138,7 @@ export default function App() {
         providerId: parsed.providerId,
         modelId: parsed.modelId,
         message: content,
+        effort,
         isRegenerate: false,
       });
     },

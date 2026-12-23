@@ -661,9 +661,6 @@ export const SUGGESTED_PROMPTS = [
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   workspaceName: 'Northstar Advisory Group',
-  userName: 'Elena Vance',
-  userRole: 'VP of Operations',
-  userEmail: 'elena.vance@northstar-demo.com',
   defaultProviderId: 'prov-gemini',
   defaultModelId: 'gemini-2.5-pro',
   streamResponses: true,

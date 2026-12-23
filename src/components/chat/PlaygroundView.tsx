@@ -317,7 +317,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   return (
     <div className="flex h-full overflow-hidden">
       {/* Desktop Conversation History Sidebar */}
-      <aside className="hidden w-72 shrink-0 border-r border-violet-400/14 bg-[var(--bg-secondary)]/55 md:block">
+      <aside className="hidden w-60 lg:w-72 shrink-0 border-r border-violet-400/14 bg-[var(--bg-secondary)]/55 md:block">
         {renderHistoryList()}
       </aside>
 
@@ -370,7 +370,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                 value={models.length > 0 ? selectedModelId : ''}
                 onChange={(e) => onSelectModel(e.target.value)}
                 disabled={models.length === 0 || isGenerating}
-                className="max-w-[240px] rounded-lg border border-violet-400/20 bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 outline-none focus:border-violet-500 disabled:opacity-60 dark:text-white sm:max-w-xs"
+                className="max-w-full rounded-lg border border-violet-400/20 bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 outline-none focus:border-violet-500 disabled:opacity-60 dark:text-white sm:max-w-xs"
               >
                 {models.length === 0 ? (
                   <option value="">BizMind Ultra · Offline</option>
@@ -385,7 +385,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-[#9E98B3]">
+          <div className="hidden lg:flex items-center gap-3 text-xs text-slate-500 dark:text-[#9E98B3]">
             {activeProvider && (
               <span className="hidden sm:inline">
                 {activeProvider.id === 'builtin-free-ai' ? 'Built in' : `${activeProvider.name} · ${activeProvider.apiFormat}`}
@@ -592,7 +592,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
         </div>
 
         {/* Bottom Multiline Message Composer */}
-        <div className="border-t border-violet-400/14 bg-[var(--bg-primary)] px-4 py-3.5 sm:px-8">
+        <div className="border-t border-violet-400/14 bg-[var(--bg-primary)] px-2 py-3.5 sm:px-8">
           <form onSubmit={handleSubmit} className="mx-auto max-w-3xl">
             {failedChat && (
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
@@ -641,6 +641,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               <p className="mb-2 text-xs text-rose-400">{attachmentError}</p>
             )}
             <PromptBar
+              width="100%"
               value={draft}
               onValueChange={(val) => {
                 setDraft(val);

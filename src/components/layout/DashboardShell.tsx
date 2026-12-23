@@ -51,6 +51,14 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   connectedProviderCount,
   children,
 }) => {
+  const [compact, setCompact] = React.useState(() => window.innerWidth < 640);
+  React.useEffect(() => {
+    const media = window.matchMedia('(width < 640px)');
+    const update = () => setCompact(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
   const items = routes.map(([id, label, Icon]) => ({
     label,
     icon: <Icon className="size-[1em]" strokeWidth={1.8} />,
@@ -61,7 +69,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const title = routes.find(([id]) => id === activeRoute)?.[1];
 
   return (
-    <div className="flex min-h-dvh bg-[var(--bg-primary)] text-[var(--text-primary)] [--dock-space:calc(76px+env(safe-area-inset-bottom))] sm:[--dock-space:calc(94px+env(safe-area-inset-bottom))]">
+    <div className="flex min-h-dvh bg-[var(--bg-primary)] text-[var(--text-primary)] [--dock-space:64px] sm:[--dock-space:96px]">
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-violet-400/14 bg-[var(--bg-primary)]/90 px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -107,14 +115,22 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
           </div>
         </header>
 
-        <main className={`flex-1 mb-[var(--dock-space)] ${activeRoute === 'playground' ? 'p-0' : 'p-4 sm:p-6 lg:p-8'}`}>
-          <div className={activeRoute === 'playground' ? 'h-[calc(100dvh-4rem-var(--dock-space))]' : 'mx-auto max-w-7xl'}>
+        <main className={`flex-1 ml-[var(--dock-space)] ${activeRoute === 'playground' ? 'p-0' : 'p-4 sm:p-6 lg:p-8'}`}>
+          <div className={activeRoute === 'playground' ? 'h-[calc(100dvh-4rem)]' : 'mx-auto max-w-7xl'}>
             {children}
           </div>
         </main>
       </div>
-      <nav aria-label="Workspace navigation" className="pointer-events-none fixed inset-x-0 bottom-[env(safe-area-inset-bottom)] z-30 h-0 [&_.dock]:pointer-events-auto">
-        <Dock items={[...items.slice(0, 7), { separator: true }, ...items.slice(7)]} theme={settings.theme} />
+      <nav aria-label="Workspace navigation" className="pointer-events-none fixed left-0 top-16 bottom-[env(safe-area-inset-bottom)] z-30 w-[var(--dock-space)] [&_.dock]:pointer-events-auto">
+        <Dock
+          position="left"
+          items={[...items.slice(0, 7), { separator: true }, ...items.slice(7)]}
+          theme={settings.theme}
+          baseItemSize={compact ? 34 : 50}
+          panelHeight={compact ? 46 : 68}
+          magnification={compact ? 40 : 70}
+          gap={compact ? 6 : 10}
+        />
       </nav>
     </div>
   );

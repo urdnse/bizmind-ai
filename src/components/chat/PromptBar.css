@@ -47,7 +47,7 @@
 
 .prompt-bar__menu[data-kind='model'] {
   right: auto;
-  width: min(232px, 100%);
+  width: min(312px, 100%);
   transform-origin: bottom left;
 }
 
@@ -102,7 +102,10 @@
 }
 
 .prompt-bar__row-name {
-  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
 }
@@ -118,6 +121,10 @@
 }
 
 .prompt-bar__row-tag {
+  max-width: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   flex: none;
   margin-left: auto;
   color: var(--pb-muted);

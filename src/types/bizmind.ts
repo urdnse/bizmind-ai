@@ -164,6 +164,7 @@ export interface SessionUsageEvent {
 }
 
 export interface BuiltInFreeAIStatus {
+  models?: string[];
   available: boolean;
   provider: string | null;
   model: string | null;

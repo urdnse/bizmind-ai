@@ -47,6 +47,7 @@ export interface PromptBarCommand {
 }
 
 export interface PromptBarModel {
+  icon?: ReactNode;
   key: string;
   name: string;
   tag?: string;
@@ -733,7 +734,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   }}
                   onClick={() => pick(row)}
                 >
-                  {open === 'at' && isValidElement(row.icon) ? (
+                  {isValidElement(row.icon) ? (
                     <span className="prompt-bar__row-icon">{row.icon}</span>
                   ) : null}
                   <span className="prompt-bar__row-name">{row.name}</span>
@@ -863,6 +864,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 focusInput();
               }}
             >
+              {model?.icon}
               <span>{model?.name}</span>
               <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
             </button>

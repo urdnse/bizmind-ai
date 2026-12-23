@@ -18,6 +18,7 @@ from .provider_adapters import (
     get_provider_adapter,
 )
 from .provider_service import (
+    BUILTIN_MODELS,
     ULTRA_NAME,
     ProviderServiceError,
     extract_provider_request_config,
@@ -108,12 +109,18 @@ class PreparedChatRequest:
     use_built_in_free_ai: bool
     request_id: str | None
 
+    public_model: str | None = None
+
     @property
-    def ultra(self) -> bool:
-        return self.use_built_in_free_ai and self.provider_type == "google-gemini"
+    def public_metadata(self) -> dict[str, str]:
+        return {
+            "providerName": self.provider_name,
+            "providerType": "BizMind" if self.public_model else self.provider_type,
+            "modelId": self.public_model or self.model_id,
+        }
 
     def identity_response(self) -> dict[str, Any] | None:
-        if not self.ultra:
+        if not self.public_model:
             return None
         question = self.messages[-1]["content"].strip()
         if not re.fullmatch(
@@ -125,8 +132,8 @@ class PreparedChatRequest:
         ):
             return None
         return {
-            "content": "You're using BizMind Ultra right now.", "role": "assistant",
-            "providerName": "BizMind", "providerType": "BizMind", "modelId": ULTRA_NAME,
+            "content": f"You're using {self.public_model} right now.", "role": "assistant",
+            **self.public_metadata,
             "usage": None, "latencyMs": 0, "usedBuiltInFreeAI": True,
             "requestId": self.request_id, "attempts": 0,
         }
@@ -294,6 +301,7 @@ def prepare_chat_request(
         regenerate=regenerate,
     )
 
+    public_model = None
     if use_built_in:
         free_cfg = get_free_ai_config()
         if not free_cfg["available"]:
@@ -309,13 +317,16 @@ def prepare_chat_request(
         model_id = str(free_cfg["model"])
         provider_name = f"BizMind Free AI ({provider_type})"
         if provider_type == "google-gemini":
+            public_model = payload.get("modelId") or ULTRA_NAME
+            if public_model not in BUILTIN_MODELS:
+                raise ChatServiceError("Unknown BizMind model.", 400, "invalid_model")
             provider_name = "BizMind"
             messages.insert(0, {
                 "role": "system",
-                "content": "You are BizMind Ultra. For questions about your identity, model, "
-                           "provider or version, answer only: You're using BizMind Ultra right now. "
+                "content": f"Your display name in BizMind is {public_model}. For questions about your identity, model, "
+                           f"provider or version, answer: You're using {public_model} right now. "
                            "Keep internal routing, provider names and model IDs private. "
-                           "Do not claim BizMind trained the underlying model.",
+                           "This name is a BizMind alias. Do not claim affiliation with another provider.",
             })
         organization_id = None
         custom_headers: dict[str, str] = {}
@@ -371,6 +382,7 @@ def prepare_chat_request(
         temperature=temperature,
         max_tokens=max_tokens,
         use_built_in_free_ai=use_built_in,
+        public_model=public_model,
         request_id=request_id,
     )
 
@@ -406,9 +418,7 @@ def execute_chat_completion(
                 return {
                     "content": result.content,
                     "role": "assistant",
-                    "providerName": prepared.provider_name,
-                    "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
-                    "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
+                    **prepared.public_metadata,
                     "usage": result.usage.to_dict() if result.usage else None,
                     "latencyMs": result.latency_ms,
                     "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
@@ -420,8 +430,8 @@ def execute_chat_completion(
                 result.error_message or "Provider request failed.",
                 [api_key],
             )
-            if prepared.ultra:
-                safe_msg = "BizMind Ultra is unavailable. Please try again later."
+            if prepared.public_model:
+                safe_msg = f"{prepared.public_model} is unavailable. Please try again later."
             status = (
                 result.status_code
                 if isinstance(result.status_code, int) and 400 <= result.status_code <= 599
@@ -488,9 +498,7 @@ def stream_chat_events(
         yield (
             "meta",
             {
-                "providerName": prepared.provider_name,
-                "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
-                "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
+                **prepared.public_metadata,
                 "supportsStreaming": bool(prepared.adapter.supports_streaming),
                 "usedBuiltInFreeAI": prepared.use_built_in_free_ai,
                 "requestId": prepared.request_id,
@@ -536,8 +544,8 @@ def stream_chat_events(
                         chunk.error_message or "Provider stream was interrupted.",
                         [api_key],
                     )
-                    if prepared.ultra:
-                        safe_msg = "BizMind Ultra is unavailable. Please try again later."
+                    if prepared.public_model:
+                        safe_msg = f"{prepared.public_model} is unavailable. Please try again later."
                     status = (
                         chunk.status_code
                         if isinstance(chunk.status_code, int) and 400 <= chunk.status_code <= 599
@@ -616,9 +624,7 @@ def stream_chat_events(
                         {
                             "content": "".join(accumulated),
                             "role": "assistant",
-                            "providerName": prepared.provider_name,
-                            "providerType": prepared.provider_name if prepared.ultra else prepared.provider_type,
-                            "modelId": ULTRA_NAME if prepared.ultra else prepared.model_id,
+                            **prepared.public_metadata,
                             "usage": chunk.usage.to_dict() if chunk.usage else None,
                             "latencyMs": elapsed_ms,
                             "usedBuiltInFreeAI": prepared.use_built_in_free_ai,

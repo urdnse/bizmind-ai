@@ -5,6 +5,8 @@ import {
   Check,
   Copy,
   History,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Pencil,
   Plus,
@@ -22,10 +24,10 @@ import {
   type PromptBarModel,
   type PromptBarSource,
 } from './PromptBar';
+import { ModelIcon } from './ModelIcon';
 import { dictate } from './dictate';
 import LatticeLoader from './LatticeLoader';
 import { MarkdownContent } from './MarkdownContent';
-import { ProviderBadge } from '../common/ProviderBadge';
 
 export interface FailedChatNotice {
   message: string;
@@ -128,6 +130,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   const [attachments, setAttachments] = useState<string[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [historyHidden, setHistoryHidden] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -188,7 +191,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
 
   const renderHistoryList = () => (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-violet-400/14 p-3.5">
+      <div className="flex items-center gap-2 border-b border-violet-400/14 p-3.5">
         <span className="font-display text-sm font-semibold text-slate-950 dark:text-white">
           History
         </span>
@@ -198,10 +201,21 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
             onNewConversation();
             setHistoryOpen(false);
           }}
-          className="inline-flex items-center gap-1 rounded-lg bg-violet-600/15 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-600/25 dark:text-violet-200"
+          className="ml-auto inline-flex items-center gap-1 rounded-lg bg-violet-600/15 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-600/25 dark:text-violet-200"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           New
+        </button>
+        <button
+          type="button"
+          aria-label="Hide chat history"
+          title="Hide chat history"
+          aria-controls="chat-history"
+          aria-expanded="true"
+          onClick={() => setHistoryHidden(true)}
+          className="hidden rounded-lg p-1.5 text-slate-600 hover:bg-violet-500/10 md:block dark:text-violet-200"
+        >
+          <PanelLeftClose size={17} />
         </button>
       </div>
 
@@ -317,7 +331,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
   return (
     <div className="flex h-full overflow-hidden">
       {/* Desktop Conversation History Sidebar */}
-      <aside className="hidden w-60 lg:w-72 shrink-0 border-r border-violet-400/14 bg-[var(--bg-secondary)]/55 md:block">
+      <aside id="chat-history" className={`hidden w-60 lg:w-72 shrink-0 border-r border-violet-400/14 bg-[var(--bg-secondary)]/55 ${historyHidden ? '' : 'md:block'}`}>
         {renderHistoryList()}
       </aside>
 
@@ -347,8 +361,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
 
       {/* Central Conversation Area */}
       <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-primary)]">
-        {/* Top Model Selection Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-400/14 bg-[var(--bg-primary)] px-4 py-3 sm:px-6">
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b border-violet-400/14 bg-[var(--bg-primary)] px-4 py-3 sm:px-6 ${historyHidden ? '' : 'md:hidden lg:flex'}`}>
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -359,30 +372,20 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
               <History className="h-4 w-4" />
             </button>
 
-            {activeProvider && <ProviderBadge type={activeProvider.type} size="sm" />}
-
-            <div className="min-w-0">
-              <label htmlFor="playground-model-select" className="sr-only">
-                Select AI model
-              </label>
-              <select
-                id="playground-model-select"
-                value={models.length > 0 ? selectedModelId : ''}
-                onChange={(e) => onSelectModel(e.target.value)}
-                disabled={models.length === 0 || isGenerating}
-                className="max-w-full rounded-lg border border-violet-400/20 bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-semibold text-slate-950 outline-none focus:border-violet-500 disabled:opacity-60 dark:text-white sm:max-w-xs"
+            {historyHidden && (
+              <button
+                type="button"
+                aria-label="Show chat history"
+                title="Show chat history"
+                aria-controls="chat-history"
+                aria-expanded="false"
+                onClick={() => setHistoryHidden(false)}
+                className="hidden items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-600 hover:bg-violet-500/10 md:flex dark:text-violet-200"
               >
-                {models.length === 0 ? (
-                  <option value="">BizMind Ultra · Offline</option>
-                ) : (
-                  models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}{m.providerId !== 'builtin-free-ai' && ` — ${m.providerName}`}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
+                <PanelLeftOpen size={17} />
+                History
+              </button>
+            )}
           </div>
 
           <div className="hidden lg:flex items-center gap-3 text-xs text-slate-500 dark:text-[#9E98B3]">
@@ -447,7 +450,7 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                   ? `Chatting with ${activeModel?.name}`
                   : backendError
                     ? 'Unable to reach BizMind.'
-                    : 'BizMind Ultra is offline. You can connect your own provider.'}
+                    : 'Model offline. You can connect your own provider.'}
               </p>
 
               <div className="mt-8 grid w-full gap-2.5 sm:grid-cols-2">
@@ -712,7 +715,11 @@ export const PlaygroundView: React.FC<PlaygroundViewProps> = ({
                 (m): PromptBarModel => ({
                   key: m.id,
                   name: m.name,
-                  tag: m.providerName,
+                  icon: <ModelIcon name={m.name} provider={m.providerId === 'builtin-free-ai'
+                    ? undefined : providers.find(p => p.id === m.providerId)?.type} />,
+                  tag: m.providerId === 'builtin-free-ai'
+                    ? m.availability === 'Offline' ? 'Offline' : m.providerName === 'BizMind' ? 'BizMind alias' : m.providerName
+                    : m.providerName,
                 }),
               )}
               selectedModelKey={selectedModelId}

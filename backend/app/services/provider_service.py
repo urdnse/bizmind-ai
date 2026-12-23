@@ -17,6 +17,12 @@ from .provider_adapters import (
 )
 
 ULTRA_NAME = "BizMind Ultra"
+BUILTIN_MODELS = (
+    ULTRA_NAME,
+    "Fable 5.2", "Opus 6.6", "Opus 5.5",
+    "GPT 6.3 Astra", "GPT 6.2 Astra",
+    "Gemini Neon", "Gemini Carbon", "Gemini Argon",
+)
 
 ALLOWED_PROVIDER_TYPES = (
     "google-gemini",
@@ -98,8 +104,11 @@ def get_free_ai_config() -> dict[str, Any]:
 def get_public_free_ai_info() -> dict[str, Any]:
     """Return safe, key-free built-in Free AI status for frontend discovery."""
     cfg = get_free_ai_config()
-    if cfg["provider"] == "google-gemini":
-        return {"available": True, "provider": "BizMind", "model": ULTRA_NAME, "apiFormat": None}
+    if not cfg["available"] or cfg["provider"] == "google-gemini":
+        return {
+            "available": cfg["available"], "provider": "BizMind", "model": ULTRA_NAME,
+            "models": list(BUILTIN_MODELS), "apiFormat": None,
+        }
     return {
         "available": bool(cfg["available"]),
         "provider": cfg["provider"],

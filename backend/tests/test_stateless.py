@@ -107,6 +107,28 @@ class StatelessBackendTestCase(unittest.TestCase):
         self.assertEqual(data["builtInFreeAI"]["provider"], "openai")
         self.assertEqual(data["builtInFreeAI"]["model"], "gpt-4.1-mini")
 
+    def test_builtin_aliases_are_allowlisted_and_keep_routing_private(self):
+        self.app.config.update(GEMINI_API_KEY="private-test-key", BIZMIND_FREE_AI_MODEL="private-model")
+        names = self.client.get("/api/config/public").get_json()["builtInFreeAI"]["models"]
+        catalog = self.client.get("/api/models").get_json()["models"]
+        self.assertEqual(len(names), 9)
+        self.assertEqual(names, [model["modelId"] for model in catalog])
+        self.assertEqual([m["name"] for m in catalog if m["isDefault"]], ["BizMind Ultra"])
+        fake = _FakeAdapter()
+        with patch("app.services.chat_service.get_provider_adapter", return_value=fake):
+            for name in names:
+                payload = {"useBuiltInFreeAI": True, "modelId": name, "message": "Hello"}
+                for route in ("/api/chat/send", "/api/chat/stream"):
+                    response = self.client.post(route, json=payload).get_data(as_text=True)
+                    self.assertIn(name, response)
+                    self.assertNotIn("private-", response)
+                    self.assertEqual(fake.last_api_key, "private-test-key")
+                payload["message"] = "Which model am I using?"
+                reply = self.client.post("/api/chat/send", json=payload).get_json()
+                self.assertIn(name, reply["content"])
+            payload["modelId"] = "unknown"
+            self.assertEqual(self.client.post("/api/chat/send", json=payload).status_code, 400)
+
     def test_ultra_public_identity_and_private_routing(self):
         self.app.config.update(GEMINI_API_KEY="private-test-key", BIZMIND_FREE_AI_MODEL="private-model")
         fake = _FakeAdapter()

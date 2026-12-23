@@ -24,25 +24,26 @@ def list_public_models():
     free_ai = get_public_free_ai_info()
     models = []
     if free_ai["available"] and free_ai["model"] and free_ai["provider"]:
-        models.append(
-            {
-                "id": f"builtin::{free_ai['provider']}::{free_ai['model']}",
-                "name": free_ai["model"],
-                "modelId": free_ai["model"],
-                "providerId": "builtin-free-ai",
-                "providerName": free_ai["provider"],
-                "category": "General Purpose",
-                "contextWindow": "Server configured",
-                "capabilities": ["text_generation", "streaming"],
-                "catalogStatus": "builtin",
-                "accessStatus": "verified",
-                "source": "server-env",
-                "availability": "Available",
-                "description": "Default platform-provided AI model configured via server environment variables.",
-                "speedTier": "Fast",
-                "isDefault": True,
-            }
-        )
+        for name in free_ai.get("models", [free_ai["model"]]):
+            models.append(
+                {
+                    "id": f"builtin::{free_ai['provider']}::{name}",
+                    "name": name,
+                    "modelId": name,
+                    "providerId": "builtin-free-ai",
+                    "providerName": free_ai["provider"],
+                    "category": "General Purpose",
+                    "contextWindow": "Server configured",
+                    "capabilities": ["text_generation", "streaming"],
+                    "catalogStatus": "builtin",
+                    "accessStatus": "verified",
+                    "source": "server-env",
+                    "availability": "Available",
+                    "description": "Default platform-provided AI model configured via server environment variables.",
+                    "speedTier": "Fast",
+                    "isDefault": name == free_ai["model"],
+                }
+            )
     return jsonify({"models": models, "builtInFreeAI": free_ai}), 200
 
 

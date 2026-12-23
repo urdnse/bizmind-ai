@@ -229,7 +229,7 @@ export default function App() {
         apiKey: '',
         hasApiKey: true,
         defaultModelId: builtInFreeAI.model,
-        configuredModels: [builtInFreeAI.model],
+        configuredModels: builtInFreeAI.models ?? [builtInFreeAI.model],
         status: 'connected',
         lastTested: 'Server configured',
         lastUsed: 'Session',
@@ -257,15 +257,20 @@ export default function App() {
   }, [providers, customModels]);
 
   // Every registered model appears in the AI Playground selector, keyed by exact (providerId, modelId).
-  const playgroundModels = useMemo<AIModel[]>(
-    () =>
-      models.map((m) => ({
-        ...m,
-        id: makePlaygroundModelKey(m.providerId, m.modelId),
-      })),
-    [models],
-  );
-
+  const playgroundModels = useMemo<AIModel[]>(() => {
+    const list = models.map(m => ({ ...m, id: makePlaygroundModelKey(m.providerId, m.modelId) }));
+    if (!builtInFreeAI.available) {
+      for (const name of builtInFreeAI.models ?? []) {
+        list.push({
+          id: makePlaygroundModelKey(BUILTIN_PROVIDER_ID, name),
+          providerId: BUILTIN_PROVIDER_ID, providerName: 'BizMind', modelId: name, name,
+          availability: 'Offline', category: 'General Purpose', speedTier: 'Fast',
+          contextWindow: 'Server configured', description: 'Offline',
+        });
+      }
+    }
+    return list;
+  }, [models, builtInFreeAI]);
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastNotice['tone'] = 'success') => {
       const id = makeId('toast');
@@ -358,7 +363,7 @@ export default function App() {
     if (!playgroundModels.some((m) => m.id === selectedModelId)) {
       const preferred =
         playgroundModels.find((m) => m.isDefault) ||
-        playgroundModels.find((m) => m.providerId === BUILTIN_PROVIDER_ID) ||
+        playgroundModels.find((m) => m.availability === 'Available') ||
         playgroundModels[0];
       if (preferred) setSelectedModelId(preferred.id);
     }
